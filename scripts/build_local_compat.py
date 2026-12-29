@@ -338,10 +338,11 @@ def compile_all(work, *, mobile=False, diagnostics=(), ios15=False):
         objects.extend(diagnostics)
         if mobile:
             missing = missing_api.result()
-            # The local baseline has empty stand-ins for part of the keyframe and phase animators and of UIKit gestures. Mixed
-            # with the real ones from shims/missing they do not conform to each other's protocols, and the first use ends the app.
+            # The local baseline has empty stand-ins for part of the keyframe and phase animators, of the animations and
+            # transactions with a body, and of UIKit gestures. Mixed with the real ones from shims/missing they do not conform
+            # to each other's protocols, and the first use ends the app.
             real = {n for o in missing if o.suffix == '.o' for n in build_missing.defined(o)
-                    if re.search('[kK]eyframe|[pP]haseAnimator|22PlaceholderContentView|GestureRecognizerRepresentable|23UIGestureRecognizerType|^_[$]s7Symbols|22ContentUnavailableView|UnavailableContent', n)}
+                    if re.search('[kK]eyframe|[pP]haseAnimator|9animation_4body|11transaction_4body|22PlaceholderContentView|GestureRecognizerRepresentable|23UIGestureRecognizerType|^_[$]s7Symbols|22ContentUnavailableView|UnavailableContent', n)}
             objects = build_missing.hide(objects, real, work)
             if ios15:       # whole frameworks (inert_module.py): what other parts have of them, for an iOS that lacks a few names, steps back
                 import inert_module
