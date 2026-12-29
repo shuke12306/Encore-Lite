@@ -1,0 +1,80 @@
+name: iOS 16 compatibility library
+
+on:
+  push:
+    branches: [integration/ios16-181-161]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios16-library-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'shuke12306/Encore-Lite'
+    runs-on: xcode-27
+    timeout-minutes: 50
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Apple silicon and select Xcode
+        run: |
+          test "$(uname -m)" = arm64
+          if [[ -d /Applications/Xcode_27.2.app ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+          sw_vers
+          xcodebuild -version
+          xcrun swiftc --version
+          xcrun --sdk macosx --show-sdk-version
+          df -h .
+
+      - name: Prepare build tools
+        run: |
+          python3 --version
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --only-binary=:all: 'numpy>=2,<3'
+          if [[ ! -s "$(brew --prefix opus)/lib/libopus.a" ]]; then
+            brew install opus
+          fi
+          test -s "$(brew --prefix opus)/lib/libopus.a"
+          echo "ENCORE_OPUS_PREFIX=$(brew --prefix opus)" >> "$GITHUB_ENV"
+          python3 scripts/build_mobile.py --check-inputs
+
+      - name: Generate iOS 16.7 link declarations from Apple's restore image
+        run: bash scripts/ios15_baseline.sh 20H19
+
+      - name: Build and verify EncoreApps16
+        run: |
+          python3 scripts/build_lite.py --prepared
+          cd build/mobile
+          lipo -verify_arch arm64 EncoreApps16.dylib
+          xcrun vtool -show-build EncoreApps16.dylib
+          codesign --verify --strict --verbose=2 EncoreApps16.dylib
+          shasum -a 256 EncoreApps16.dylib | tee SHA256SUMS
+
+      - name: Compile and check SwiftUI test clients without a device
+        run: |
+          python3 scripts/test_swift_clients.py --sdk build/sdk131/ios16_tbds \
+            --client older-section --client section --client encore-section \
+            --client list-spacing --client animated-body
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: EncoreApps16-${{ github.sha }}
+          path: |
+            build/mobile/EncoreApps16.dylib
+            build/mobile/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
