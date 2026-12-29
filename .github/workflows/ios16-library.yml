@@ -62,13 +62,21 @@ jobs:
           lipo -verify_arch arm64 EncoreApps16.dylib
           xcrun vtool -show-build EncoreApps16.dylib
           codesign --verify --strict --verbose=2 EncoreApps16.dylib
+          nm -gjU EncoreApps16.dylib > "$RUNNER_TEMP/exports"
+          grep -F '_$s7SwiftUI7SectionV6create10isExpanded' "$RUNNER_TEMP/exports"
+          grep -F '_$s7EncoreX7SectionV6create10isExpanded' "$RUNNER_TEMP/exports"
+          grep -i 'listsectionspacing' ../../shims/mobile/forced.txt > "$RUNNER_TEMP/spacing"
+          test "$(wc -l < "$RUNNER_TEMP/spacing")" -eq 7
+          while read -r symbol; do
+            grep -Fx "$symbol" "$RUNNER_TEMP/exports"
+          done < "$RUNNER_TEMP/spacing"
           shasum -a 256 EncoreApps16.dylib | tee SHA256SUMS
 
       - name: Compile and check SwiftUI test clients without a device
         run: |
           python3 scripts/test_swift_clients.py --sdk build/sdk131/ios16_tbds \
             --client older-section --client section --client encore-section \
-            --client list-spacing --client animated-body
+            --client strong-encore-section --client list-spacing --client animated-body
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

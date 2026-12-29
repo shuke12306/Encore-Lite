@@ -33,6 +33,7 @@ CLIENTS = {'control-widget': 'widgets/ControlWidget.swift',
            'scroll': 'mobile/ScrollUpdates.swift', 'animation': 'mobile/AnimationCompletion.swift', 'scene': 'mobile/SceneChanges.swift', 'traits': 'mobile/TraitChanges.swift',
            'older-section': 'mobile/OlderSection.swift',
            'section': 'mobile/ExpandedSection.swift', 'encore-section': 'mobile/ExpandedSection.swift',
+           'strong-encore-section': 'mobile/ExpandedSection.swift',
            'async-errors': 'mobile/AsyncErrors.swift', 'sort-paths': 'mobile/SortPaths.swift',
            'set-attributes': 'mobile/SetAttributes.swift',
            'url-parts': 'mobile/URLParts.swift', 'system-url-parts': 'mobile/URLParts.swift',
@@ -52,7 +53,7 @@ def build(work, name, sdk, symbols, link):
     if name == 'older-section':
         cc[cc.index('arm64-apple-ios18.0-macabi')] = 'arm64-apple-ios16.3-macabi'
     if name in ('control-widget', 'hosting-layout', 'update-link', 'controls', 'weak-controls', 'intent-widget', 'lazy-lifetime', 'anchors', 'observed', 'visibility', 'scroll', 'animation', 'scene', 'traits', 'section',
-                'encore-section', 'older-section', 'weak-configuration', 'plots', 'margins', 'list-spacing', 'animated-body'):
+                'encore-section', 'strong-encore-section', 'older-section', 'weak-configuration', 'plots', 'margins', 'list-spacing', 'animated-body'):
         support = sdk / 'System/iOSSupport'
         cc += ['-F', support / 'System/Library/Frameworks', '-I', support / 'usr/include']
     if name == 'weak-configuration':
@@ -227,7 +228,7 @@ def build(work, name, sdk, symbols, link):
         if not selected or not any('7SectionV6create10isExpanded' in s for s in imports):
             raise ValueError('Expected a version check and the newer initializer')
         cc += ['-Xlinker', '-no_data_const']
-    if name in ('section', 'encore-section'):
+    if name in ('section', 'encore-section', 'strong-encore-section'):
         # Use the existing variant-version adapter for Catalyst's SDK
         # check, and exercise the native weak SwiftUI references separately.
         selected = {'_$ss33_stdlib_isVariantOSVersionAtLeastyBi1_Bw_BwBwtF'}
@@ -236,10 +237,13 @@ def build(work, name, sdk, symbols, link):
             if not any(part in s for s in section):
                 raise ValueError('Missing Section SDK reference for ' + part)
         cc += ['-Xlinker', '-weak_framework', '-Xlinker', 'SwiftUI', '-Xlinker', '-no_data_const']
-        if name == 'encore-section':
+        if name in ('encore-section', 'strong-encore-section'):
             # Only the newer initializer names Encore. Metadata and View
             # conformance still name SwiftUI and must use the same layout.
             initializer = {s for s in section if 'V6create10isExpanded' in s}
+            if name == 'strong-encore-section':
+                # PR #181 handles a required constructor even when its slot is already populated.
+                selected |= initializer
     exports = {'_encore_symbol'} if name == 'weak-controls' else selected
     tbd.write_text("--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-maccatalyst ]\n"
                    f"install-name: '{link}'\nexports:\n  - targets: [ arm64-maccatalyst ]\n"
@@ -274,11 +278,16 @@ def build(work, name, sdk, symbols, link):
         weak = {e['name'] for e in imports['entries'] if e['leaf'] == 'Network' and e['weak']}
         if not proxy <= weak:
             raise ValueError(f'Missing weak proxy imports: {proxy - weak}')
-    if name in ('section', 'encore-section'):
+    if name in ('section', 'encore-section', 'strong-encore-section'):
         weak = {e['name'] for e in imports['entries'] if e['leaf'] == 'SwiftUI' and e['weak']}
         if name == 'encore-section':
             if initializer != {e['name'] for e in imports['entries'] if e['libpath'] == link and e['weak']}:
                 raise ValueError('Expected a weak Section initializer from Encore')
+            section -= initializer
+        if name == 'strong-encore-section':
+            strong = {e['name'] for e in imports['entries'] if e['libpath'] == link and not e['weak']}
+            if strong & section != initializer:
+                raise ValueError('Expected a strong Section initializer from Encore')
             section -= initializer
         if not section <= weak:
             raise ValueError(f'Expected weak SwiftUI Section bindings for {section - weak}')
