@@ -39,8 +39,8 @@ static uintptr_t expandedSection(const char *name, uintptr_t old) { (void)name; 
 static uintptr_t legacySection(const char *name) { (void)name; return 0; }
 #else
 static uintptr_t expandedSection(const char *name, uintptr_t old) {
-    if (!old && !strcmp(name, LEGACY_SECTION SECTION_CREATE)) return (uintptr_t)&expandedSectionCreate;
-    // iOS 16 has no such initializer: this library has one for each of the two layouts.
+    // iOS 16 has neither create nor the expansion initializer: this library provides both 3-field and 4-field copies.
+    if (!strcmp(name, LEGACY_SECTION SECTION_CREATE)) return (uintptr_t)&expandedSectionCreate;
     if (!strcmp(name, LEGACY_SECTION SECTION_EXPANDED)) return (uintptr_t)&expandedSectionBinding;
 #define SECTION_MATCH(key, suffix) \
     if (old == (uintptr_t)&legacy##key && !strcmp(name, LEGACY_SECTION suffix)) return (uintptr_t)&expanded##key;

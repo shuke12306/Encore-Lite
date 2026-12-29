@@ -422,7 +422,7 @@ static void supplyAvailability(const struct mach_header_64 *mh, const char *path
                 continue;
             }
             if (usesExpansion && (ref.lib_ordinal == l.swiftUI ||
-                (ref.lib_ordinal == l.encore && ((ref.weak_import && !strcmp(name, LEGACY_SECTION SECTION_CREATE)) ||
+                (ref.lib_ordinal == l.encore && (!strcmp(name, LEGACY_SECTION SECTION_CREATE) ||
                                                  !strcmp(name, LEGACY_SECTION SECTION_EXPANDED))))) {
                 uintptr_t old = slots[i];
                 uintptr_t section = expandedSection(name, old);
