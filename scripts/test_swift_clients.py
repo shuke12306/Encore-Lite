@@ -11,7 +11,7 @@ import tempfile
 from apple_platform import target_platform
 from build_sdk_catalog import collect
 from client_linkage import client_linkage
-from macho import parse_imports, set_import_ordinal
+from macho import parse_imports, set_import_ordinal, set_import_strong
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = 'EncoreApps16.dylib'
@@ -235,10 +235,7 @@ def build(work, name, sdk, symbols, link):
         for part in ('V6create10isExpanded', 'VMa', 'GAA4View'):
             if not any(part in s for s in section):
                 raise ValueError('Missing Section SDK reference for ' + part)
-        # Let the linker emit required SwiftUI references for the strong client.
-        if name != 'strong-encore-section':
-            cc += ['-Xlinker', '-weak_framework', '-Xlinker', 'SwiftUI']
-        cc += ['-Xlinker', '-no_data_const']
+        cc += ['-Xlinker', '-weak_framework', '-Xlinker', 'SwiftUI', '-Xlinker', '-no_data_const']
         if name in ('encore-section', 'strong-encore-section'):
             # Only the newer initializer names Encore. Metadata and View
             # conformance still name SwiftUI and must use the same layout.
@@ -260,14 +257,16 @@ def build(work, name, sdk, symbols, link):
         frameworks = ['-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'QuartzCore'] if name in ('update-link', 'hosting-layout') else []
         sp.run([*cc, obj, tbd, *frameworks, '-o', binary], check=True)
     if name in ('encore-section', 'strong-encore-section'):
-        # Model the same split providers in both fixtures. Retain the actual
-        # linker's weak/strong flag and verify it independently with dyld_info.
+        # Swift 6.4 emits an optional initializer even without -weak_framework.
+        # Model the two clients by varying just that import in our test binary.
         data = bytearray(binary.read_bytes())
         linkage = parse_imports(data)
         ordinal = linkage['ord_libs'].index(link) + 1
         for entry in linkage['entries']:
             if entry['name'] in initializer:
                 set_import_ordinal(data, entry, ordinal)
+                if name == 'strong-encore-section':
+                    set_import_strong(data, entry)
         binary.write_bytes(data)
     target_platform(binary, device=True, preserve_minimum=True)
     sp.run(['codesign', '-fs', '-', binary], check=True)
@@ -278,8 +277,8 @@ def build(work, name, sdk, symbols, link):
         if not proxy <= weak:
             raise ValueError(f'Missing weak proxy imports: {proxy - weak}')
     if name in ('section', 'encore-section', 'strong-encore-section'):
-        weak = name != 'strong-encore-section'
         if name != 'section':
+            weak = name == 'encore-section'
             actual = [e for e in imports['entries'] if e['name'] in initializer]
             if {e['name'] for e in actual} != initializer or any(
                     e['libpath'] != link or e['weak'] != weak for e in actual):
@@ -289,7 +288,7 @@ def build(work, name, sdk, symbols, link):
             elif initializer != {e['name'] for e in imports['entries'] if e['libpath'] == link and e['weak']}:
                 raise ValueError('Expected only the weak Section initializer from Encore')
             section -= initializer
-        native = {e['name'] for e in imports['entries'] if e['leaf'] == 'SwiftUI' and e['weak'] == weak}
+        native = {e['name'] for e in imports['entries'] if e['leaf'] == 'SwiftUI' and e['weak']}
         if not section <= native:
             raise ValueError(f'{name}: unexpected SwiftUI Section bindings for {section - native}')
     if name == 'split-arrays' and not any(e['name'] == BRIDGE and e['leaf'] == 'Foundation'
