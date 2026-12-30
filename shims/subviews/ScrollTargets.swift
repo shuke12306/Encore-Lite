@@ -320,7 +320,7 @@ extension ForEach: MediaRows where ID == String, Content: View {
 }
 
 extension LazyHStack: TargetStack {
-    func marked(_ targets: ScrollTargets) -> AnyView {
+    @MainActor func marked(_ targets: ScrollTargets) -> AnyView {
         guard let inside = EncoreViews.content(self, Content.self) else { return AnyView(self) }
         if StorageProbe.app != nil, let rows = inside as? any MediaRows,
            let direct = rows.mediaStack(targets, alignment: part(self, "alignment") ?? .center,
