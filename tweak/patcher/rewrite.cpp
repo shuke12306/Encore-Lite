@@ -99,6 +99,7 @@ const std::map<std::string, std::string> kRenamed = {
 };
 
 const std::string kSectionCreate = "_$s7SwiftUI7SectionV6create10isExpanded7content6header6footerACyxq_q0_GAA7BindingVySbGSg_q_xq0_tFZ";
+const std::string kTagModifier = "_$s7SwiftUI24_TagTraitWritingModifierVMa";
 // swift-perception as a framework: it has to choose Observation like the app, which was built for iOS 17 without asking.
 const std::set<std::string> kPerception = {"Perception", "PerceptionCore"};
 bool containsPerception(const Bytes &d) {                    // swift-perception linked into this program
@@ -658,8 +659,9 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
 
     std::string own;                                         // this library's own name
     eachCommand(data, [&](uint32_t cmd, uint32_t, uint64_t at) { if (cmd == LC_ID) own = encore_library_leaf(cstring(data, at + load<uint32_t>(data, at + 8))); });
-    // SwiftUI's own code for a Section, compiled into this program, asks for the version too (Availability.c).
-    const bool makesSections = std::any_of(info.entries.begin(), info.entries.end(), [](const Import &e) { return e.name == kSectionCreate; });
+    // SwiftUI's own code for a Section or View.tag, compiled into this program, asks for the version too (Availability.c).
+    const bool needsSwiftUICheck = std::any_of(info.entries.begin(), info.entries.end(),
+        [](const Import &e) { return e.name == kSectionCreate || e.name == kTagModifier; });
     for (auto &e : info.entries) {
         if (!eligible(e)) continue;
         auto it = kRenamed.find(e.name);
@@ -668,7 +670,7 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
         // An app on iOS 16's SwiftUI told that its minimum is available would reach newer SwiftUI that is not there.
         if (e.name == "__availability_version_check" && !widget) {
             if (kPerception.count(own)) replacement = "_encore_observation_check";
-            else if (makesSections || containsPerception(data) || containsIntrospect(data)) replacement = "_encore_perception_check";
+            else if (needsSwiftUICheck || containsPerception(data) || containsIntrospect(data)) replacement = "_encore_perception_check";
             else continue;
         }
         if (!inExports(replacement)) continue;

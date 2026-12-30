@@ -172,6 +172,7 @@ static bool in_introspect(uintptr_t address) {
 #ifndef ENCORE_MODERN
 #define CREATE "6create10isExpanded7content6header6footerACyxq_q0_GAA7BindingVySbGSg_q_xq0_tFZ"
 extern const char newestCreate __asm__("_$s7SwiftUI7SectionV" CREATE), expandedCreate __asm__("_$s7EncoreX7SectionV" CREATE), expandedType __asm__("_$s7EncoreX7SectionVMa");
+extern const char tagModifierType __asm__("_$s7SwiftUI24_TagTraitWritingModifierVMa");
 // Whether `address` is in SwiftUI's own code for making a Section, which newer SDKs compile into the app: with iOS 26's function, or with the
 // four fields of iOS 17, or with the three before. Unoptimized code asks for the version although the app needs iOS 18. WeakAvailability.c
 // has given this program the Section with four fields, so three do not fit, and Chrome ended as its menu opened (issues 83, 131 and 141).
@@ -195,8 +196,38 @@ static bool in_section(uintptr_t address) {
     return creates && expanded;
 }
 #undef CREATE
+
+// Whether `address` is in SwiftUI's emitted opaque-type accessor for View.tag(_:includeOptional:).
+// An app built for iOS 26 folds `#available(iOS 26, *)` in its own code and constructs
+// ModifiedContent<_, _TagTraitWritingModifier<V>>, while the emitted opaque-type metadata and
+// conformance accessors still ask for iOS 26 at run time. Answered truthfully on iOS 16, they return
+// the older nested _TraitWritingModifier<TagValueTraitKey<...>> layout, whose second payload reads
+// past the modifier and crashes in initializeWithCopy / swift_retain.
+static bool in_tag(uintptr_t address) {
+    enum { FAR = 1024 };
+    image_ranges r;
+    if ((address & 3) || !ranges_of(address, &r)) return false;
+    static const void *legacyTag; static dispatch_once_t once;
+    dispatch_once(&once, ^{ legacyTag = dlsym(RTLD_DEFAULT, "$s7SwiftUI16TagValueTraitKeyVMa"); });
+    if (!legacyTag) return false;
+    const uint32_t *first = (const uint32_t *)r.code, *last = (const uint32_t *)r.codeEnd, *at = (const uint32_t *)address, *from = at;
+    bool newer = false, older = false;
+    while (from > first && at - from < FAR && !(begins(*from) && leaves(from[-1]))) from--;
+    for (const uint32_t *p = from; p < last && p - at < FAR && !(p > at && begins(*p) && leaves(p[-1])); p++) {
+        if (!calls(*p)) continue;
+        const uint32_t *stub = called(p);
+        if (!in_text(&r, (uintptr_t)stub) || (stub[0] & 0x9F00001F) != 0x90000010 || (stub[1] & 0xFFC003FF) != 0xF9400210) continue;
+        const uintptr_t slot = page_of(stub[0], (uintptr_t)stub) + ((stub[1] >> 10 & 0xFFF) << 3);
+        if (!in_data(&r, slot, 8)) continue;
+        const void *function = *(const void *const *)slot;
+        newer |= function == &tagModifierType;
+        older |= function == legacyTag;
+    }
+    return newer && older;
+}
 #else
 static bool in_section(uintptr_t address) { (void)address; return false; }
+static bool in_tag(uintptr_t address) { (void)address; return false; }
 #endif
 
 // Unoptimized Swift asks through a function that only passes the question on. Then it is its caller that matters.
@@ -214,15 +245,23 @@ __attribute__((used)) static bool perception_check(uint32_t count, encore_build_
     if (_availability_version_check(count, versions)) return true;
     static dispatch_once_t once;
     dispatch_once_f(&once, NULL, read_minimum);
-    if (count != 1 || versions[0].platform != PLATFORM_IOS || versions[0].version >> 16 != 17 || versions[0].version > minimum) return false;
+    if (count != 1 || versions[0].platform != PLATFORM_IOS || versions[0].version > minimum) return false;
+    const uint32_t ver = versions[0].version;
+    const bool is17 = ver >> 16 == 17, isTag = ver >> 16 >= 18;
+    if (!is17 && !isTag) return false;
     uintptr_t caller = caller_of(ra, sp);
     if (caller && fp && !((uintptr_t)fp & 7) && passes_on(caller)) caller = fp[1];         // the function asked keeps the frame pointer as it is
     static _Atomic uintptr_t known[256];                                // return address, and the answer in its lowest bit
     _Atomic uintptr_t *entry = &known[((caller ^ ra) >> 2) % 256];
     const uintptr_t key = caller ? caller : ra, seen = atomic_load_explicit(entry, memory_order_relaxed);
     if ((seen & ~(uintptr_t)1) == key) return seen & 1;
-    bool yes = in_perception(ra) || (caller && in_perception(caller));
-    if (!yes && versions[0].version == 0x110000) yes = in_introspect(ra) || (caller && (in_introspect(caller) || in_section(caller)));
+    bool yes = false;
+    if (is17) {
+        yes = in_perception(ra) || (caller && in_perception(caller));
+        if (!yes && ver == 0x110000) yes = in_introspect(ra) || (caller && (in_introspect(caller) || in_section(caller)));
+    } else {
+        yes = in_tag(ra) || (caller && in_tag(caller));
+    }
     atomic_store_explicit(entry, key | yes, memory_order_relaxed);
     return yes;
 }
