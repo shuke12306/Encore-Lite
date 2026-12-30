@@ -22,7 +22,7 @@ enum StorageProbe {
         guard let app, seen.count < 48, seen.insert(event).inserted else { return }
         lines += event + "\n"
         let snapshot = Data(lines.utf8)
-        let leaf = "encore-grid-v2-\(app)-\(ProcessInfo.processInfo.processIdentifier).txt"
+        let leaf = "encore-grid-v3-\(app)-\(ProcessInfo.processInfo.processIdentifier).txt"
         queue.async {
             do {
                 try snapshot.write(to: URL(fileURLWithPath: "/private/var/tmp/" + leaf), options: .atomic)
@@ -33,9 +33,19 @@ enum StorageProbe {
     }
 
     @MainActor private(set) static var flashes = 0
+    @MainActor private(set) static var awaitingObserver = false
     @MainActor static func flash() {
         flashes &+= 1
+        if !awaitingObserver {
+            awaitingObserver = true
+            DispatchQueue.main.async { awaitingObserver = false }
+        }
         if [1, 8, 64, 512].contains(flashes) { note("flash builds=\(flashes)") }
+    }
+
+    @MainActor static func consumeFlash() -> Bool {
+        defer { awaitingObserver = false }
+        return awaitingObserver
     }
 
     @MainActor static func sample(_ scroll: UIScrollView) {
@@ -58,21 +68,15 @@ enum StorageProbe {
     }
 }
 
-protocol StorageIndicator {}
-
 #if !ENCORE_IOS15
 // The observer immediately outside the gesture sees a Range<Int>. The one
 // outside the destination sees the cover. Work on these already-built values
 // so that every other gesture and NavigationStack stays entirely native.
 @MainActor private protocol StorageLayer {
-    var indicator: Bool { get }
     func grid() -> AnyView?
-    func route(remaining: Int) -> AnyView?
 }
 
 extension ModifiedContent: StorageLayer where Content: View, Modifier: ViewModifier {
-    fileprivate var indicator: Bool { modifier is any StorageIndicator }
-
     @MainActor fileprivate func grid() -> AnyView? {
         let source = String(describing: Content.self)
         guard source.contains("DragSelectionViewModifier") else { return nil }
@@ -85,52 +89,71 @@ extension ModifiedContent: StorageLayer where Content: View, Modifier: ViewModif
         StorageProbe.note("grid omitted drag selection")
         return AnyView(content)
     }
-
-    @MainActor fileprivate func route(remaining: Int) -> AnyView? {
-        guard let inner = content as? any StorageLayer else { return nil }
-        if inner.indicator {
-            let kind = String(describing: Modifier.self)
-            let named = kind.contains("SweeperView")
-            StorageProbe.note("nav indicator destination=\(kind.contains("NavigationDestination")) sweeper=\(named)")
-            guard named || (remaining == 0 && kind.contains("NavigationDestination")) else { return nil }
-            return AnyView(StorageDestination(source: content, destination: modifier))
-        }
-        guard remaining > 0, let child = inner.route(remaining: remaining - 1) else { return nil }
-        return AnyView(child.modifier(modifier))
-    }
 }
 
-// A path change can cause the list to register another destination before
-// SwiftUI has finished resolving the previous one. Reuse only the registration
-// during that synchronous pass. The list and the cover still get fresh values.
-private struct StorageDestination<Source: View, Destination: ViewModifier>: View {
-    let source: Source
-    let destination: Destination
-    @State private var pass = Pass()
+// The inner destination can be hidden inside SwiftUI's private cover.
+// Keep the already constructed view intact. Coalesce re-entrant evaluations
+// of this one observer and always replay its most recent input on the main
+// queue. Do not compare media, retain item keys, or replace the destination.
+private struct StorageFrame: View, Equatable {
+    let revision: UInt
+    let source: AnyView
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.revision == rhs.revision }
+    var body: some View { source }
+}
 
-    private final class Pass {
-        var first: Destination?
-        var count = 0
-        @MainActor func registration(_ current: Destination) -> Destination {
-            count += 1
-            if let first {
-                if [2, 8, 64, 512].contains(count) { StorageProbe.note("nav repeated=\(count)") }
-                return first
+private struct StorageRoute: View {
+    let source: AnyView
+    @StateObject private var pass = Pass()
+
+    private final class Pass: ObservableObject {
+        private var revision: UInt = 0
+        private var evaluations = 0
+        @Published private var replay = false
+
+        @MainActor func next() -> UInt {
+            evaluations += 1
+            if evaluations == 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
+                    guard let self else { return }
+                    let skipped = self.evaluations > 3
+                    self.evaluations = 0
+                    if skipped {
+                        StorageProbe.note("nav replay latest")
+                        self.replay.toggle()
+                    }
+                }
             }
-            first = current
-            DispatchQueue.main.async { [weak self] in
-                self?.first = nil
-                self?.count = 0
+            if evaluations <= 3 { revision &+= 1 }
+            if [4, 16, 64, 512].contains(evaluations) {
+                StorageProbe.note("nav same pass=\(evaluations)")
             }
-            return current
+            return revision
         }
     }
 
     var body: some View {
-        source.modifier(pass.registration(destination))
+        StorageFrame(revision: pass.next(), source: source).equatable()
             .onAppear { StorageProbe.note("nav grid appeared") }
             .onDisappear { StorageProbe.note("nav grid disappeared") }
     }
+}
+
+@MainActor private var storageTypes: [ObjectIdentifier: Bool] = [:]
+
+@MainActor private func storageRoute(_ type: Any.Type) -> Bool {
+    let key = ObjectIdentifier(type)
+    let immediatelyAfterFlash = StorageProbe.consumeFlash()
+    if let known = storageTypes[key] { return known }
+    let name = String(describing: type)
+    let flash = name.contains("FlashTrigger")
+    let destination = name.contains("NavigationDestination")
+    let sweeper = name.contains("SweeperView")
+    let grid = name.contains("GridView") || name.contains("CleanupView")
+    StorageProbe.note("nav shape flash=\(flash) destination=\(destination) sweeper=\(sweeper) grid=\(grid)")
+    let matched = (flash && (immediatelyAfterFlash || grid || destination || sweeper)) || (sweeper && destination)
+    if storageTypes.count < 128 { storageTypes[key] = matched }
+    return matched
 }
 
 @_silgen_name("encore_storage_content")
@@ -143,7 +166,9 @@ private struct StorageDestination<Source: View, Destination: ViewModifier>: View
     }
     guard StorageProbe.flashes > 0 else { return nil }
     StorageProbe.note("nav observer")
-    return (view as? any StorageLayer)?.route(remaining: 1)
+    guard storageRoute(type(of: view)), let original = view as? any View else { return nil }
+    StorageProbe.note("nav route matched")
+    return AnyView(StorageRoute(source: AnyView(original)))
 }
 #endif
 #endif

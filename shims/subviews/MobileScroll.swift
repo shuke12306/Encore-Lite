@@ -92,7 +92,7 @@ extension View {
 
 // Keep a typed boundary for the grid's destination, which sits directly
 // outside the indicator trigger in both clients.
-private struct FlashTrigger<Value: Equatable>: ViewModifier, StorageIndicator {
+private struct FlashTrigger<Value: Equatable>: ViewModifier {
     let trigger: Value
     func body(content: Content) -> some View {
         content.background(GeometryProbe(transform: { _ in trigger },
