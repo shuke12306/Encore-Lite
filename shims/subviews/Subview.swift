@@ -943,8 +943,14 @@ extension View {
     @_silgen_name("$s7SwiftUI4ViewPAAE22onScrollGeometryChange3for2of6actionQrqd__m_qd__AA0eF0Vcyqd___qd__tctSQRd__lF")
     public func encoreScrollGeometry<Value: Equatable>(for type: Value.Type,
             of transform: @escaping (ScrollGeometry) -> Value, action: @escaping (Value, Value) -> Void) -> some View {
-        background(GeometryProbe(transform: { transform(ScrollGeometry($0)) },
-                                 action: { old, new, _ in action(old, new) }, deliverInitial: true).allowsHitTesting(false))
+        #if ENCORE_MOBILE
+        let grid = StorageProbe.app != nil && String(describing: Self.self).contains("DragSelectionViewModifier")
+        #else
+        let grid = false
+        #endif
+        return background(GeometryProbe(transform: { transform(ScrollGeometry($0)) },
+                                       action: { old, new, _ in action(old, new) }, deliverInitial: true,
+                                       storageGrid: grid).allowsHitTesting(false))
     }
     @_silgen_name("$s7SwiftUI4ViewPAAE19onScrollPhaseChangeyQryAA0eF0O_AFtcF")
     public func encoreScrollPhase(_ action: @escaping (ScrollPhase, ScrollPhase) -> Void) -> some View {

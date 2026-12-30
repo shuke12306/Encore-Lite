@@ -244,6 +244,7 @@ struct GeometryProbe<Value: Equatable>: UIViewRepresentable {
     let transform: (UIScrollView) -> Value
     let action: (Value, Value, UIScrollView) -> Void
     var deliverInitial = false
+    var storageGrid = false
     final class Coordinator {
         weak var source: UIScrollView?
         var previous: Value?
@@ -258,6 +259,9 @@ struct GeometryProbe<Value: Equatable>: UIViewRepresentable {
     func updateUIView(_ view: ScrollProbe, context: Context) {
         let state = context.coordinator
         view.handle = { [weak view] scroll in
+            #if ENCORE_MOBILE
+            if storageGrid { StorageProbe.sample(scroll) }
+            #endif
             let value = transform(scroll)
             let old = state.source === scroll ? state.previous : nil
             state.source = scroll
