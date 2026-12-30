@@ -49,9 +49,17 @@ case "${1:-}" in
         shasum -a 256 EncoreApps16.dylib | tee SHA256SUMS
         ;;
     test)
-        python3 scripts/test_swift_clients.py --sdk build/sdk131/ios16_tbds \
-            --client older-section --client section --client encore-section \
-            --client strong-encore-section --client list-spacing --client animated-body
+        # Report both PRs even when one of the checks fails.
+        failed=()
+        for client in older-section section encore-section strong-encore-section list-spacing animated-body; do
+            echo "Checking $client"
+            python3 scripts/test_swift_clients.py --sdk build/sdk131/ios16_tbds \
+                --client "$client" || failed+=("$client")
+        done
+        if (( ${#failed[@]} )); then
+            echo "Failed SwiftUI clients: ${failed[*]}" >&2
+            exit 1
+        fi
         ;;
     *)
         echo "Usage: bash $0 {prepare|baseline|build|test}" >&2

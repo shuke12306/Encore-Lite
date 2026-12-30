@@ -229,21 +229,20 @@ def build(work, name, sdk, symbols, link):
             raise ValueError('Expected a version check and the newer initializer')
         cc += ['-Xlinker', '-no_data_const']
     if name in ('section', 'encore-section', 'strong-encore-section'):
-        # Use the existing variant-version adapter for Catalyst's SDK
-        # check, and exercise the native weak SwiftUI references separately.
+        # Use the same version adapter for all three Catalyst clients.
         selected = {'_$ss33_stdlib_isVariantOSVersionAtLeastyBi1_Bw_BwBwtF'}
         section = {s for s in imports if s.startswith('_$s7SwiftUI7SectionV')}
         for part in ('V6create10isExpanded', 'VMa', 'GAA4View'):
             if not any(part in s for s in section):
                 raise ValueError('Missing Section SDK reference for ' + part)
-        cc += ['-Xlinker', '-weak_framework', '-Xlinker', 'SwiftUI', '-Xlinker', '-no_data_const']
+        # Let the linker emit required SwiftUI references for the strong client.
+        if name != 'strong-encore-section':
+            cc += ['-Xlinker', '-weak_framework', '-Xlinker', 'SwiftUI']
+        cc += ['-Xlinker', '-no_data_const']
         if name in ('encore-section', 'strong-encore-section'):
             # Only the newer initializer names Encore. Metadata and View
             # conformance still name SwiftUI and must use the same layout.
             initializer = {s for s in section if 'V6create10isExpanded' in s}
-            if name == 'strong-encore-section':
-                # PR #181 handles a required constructor even when its slot is already populated.
-                selected |= initializer
     exports = {'_encore_symbol'} if name == 'weak-controls' else selected
     tbd.write_text("--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-maccatalyst ]\n"
                    f"install-name: '{link}'\nexports:\n  - targets: [ arm64-maccatalyst ]\n"
@@ -260,9 +259,9 @@ def build(work, name, sdk, symbols, link):
     else:
         frameworks = ['-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'QuartzCore'] if name in ('update-link', 'hosting-layout') else []
         sp.run([*cc, obj, tbd, *frameworks, '-o', binary], check=True)
-    if name == 'encore-section':
-        # Keep the fixture's required Encore dependency. -weak_library
-        # would make the whole dependency optional, unlike these clients.
+    if name in ('encore-section', 'strong-encore-section'):
+        # Model the same split providers in both fixtures. Retain the actual
+        # linker's weak/strong flag and verify it independently with dyld_info.
         data = bytearray(binary.read_bytes())
         linkage = parse_imports(data)
         ordinal = linkage['ord_libs'].index(link) + 1
@@ -279,18 +278,20 @@ def build(work, name, sdk, symbols, link):
         if not proxy <= weak:
             raise ValueError(f'Missing weak proxy imports: {proxy - weak}')
     if name in ('section', 'encore-section', 'strong-encore-section'):
-        weak = {e['name'] for e in imports['entries'] if e['leaf'] == 'SwiftUI' and e['weak']}
-        if name == 'encore-section':
-            if initializer != {e['name'] for e in imports['entries'] if e['libpath'] == link and e['weak']}:
-                raise ValueError('Expected a weak Section initializer from Encore')
+        weak = name != 'strong-encore-section'
+        if name != 'section':
+            actual = [e for e in imports['entries'] if e['name'] in initializer]
+            if {e['name'] for e in actual} != initializer or any(
+                    e['libpath'] != link or e['weak'] != weak for e in actual):
+                raise ValueError(f'{name}: wrong Section initializer bindings: {actual}')
+            if not weak:
+                selected |= initializer
+            elif initializer != {e['name'] for e in imports['entries'] if e['libpath'] == link and e['weak']}:
+                raise ValueError('Expected only the weak Section initializer from Encore')
             section -= initializer
-        if name == 'strong-encore-section':
-            strong = {e['name'] for e in imports['entries'] if e['libpath'] == link and not e['weak']}
-            if strong & section != initializer:
-                raise ValueError('Expected a strong Section initializer from Encore')
-            section -= initializer
-        if not section <= weak:
-            raise ValueError(f'Expected weak SwiftUI Section bindings for {section - weak}')
+        native = {e['name'] for e in imports['entries'] if e['leaf'] == 'SwiftUI' and e['weak'] == weak}
+        if not section <= native:
+            raise ValueError(f'{name}: unexpected SwiftUI Section bindings for {section - native}')
     if name == 'split-arrays' and not any(e['name'] == BRIDGE and e['leaf'] == 'Foundation'
                                           and not e['weak'] for e in imports['entries']):
         raise ValueError('Expected the system converter and a newer client storage ABI')
