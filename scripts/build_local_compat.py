@@ -222,7 +222,7 @@ def compile_all(work, *, mobile=False, diagnostics=(), ios15=False):
                              '-emit-module-path', 'EncoreDTS.swiftmodule', resources / 'dts.swift'])
     for module, files, obj in [
         ('Observation', (SHIMS / 'observation').glob('*.swift'), 'observation.o'),
-        ('EncoreSwiftUIExt', [SHIMS / 'extensions/ext.swift', SHIMS / 'extensions/StorageGrid.swift'], 'ext.o'),
+        ('EncoreSwiftUIExt', (SHIMS / 'extensions').glob('*.swift'), 'ext.o'),
         ('EncoreCoord', [SHIMS / 'coordinate/coord.swift'], 'coord.o'),
         ('EncoreResources', resources.glob('*wrappers.swift'), 'resources.o'),
         ('EncoreViews', (SHIMS / 'subviews').glob('*.swift'), 'views.o')

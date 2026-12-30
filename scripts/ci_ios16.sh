@@ -51,7 +51,8 @@ case "${1:-}" in
     test)
         # Run the storage policy on the host as well as checking iOS linkage.
         xcrun swiftc -parse-as-library -target arm64-apple-macosx13.0 -DENCORE_MOBILE \
-            shims/extensions/StorageGrid.swift tests/mobile/StorageGridTests.swift \
+            shims/extensions/CoalescedUpdates.swift shims/extensions/StorageGrid.swift \
+            tests/mobile/StorageGridTests.swift tests/mobile/StorageGridRendering.swift \
             -o "$tools/storage-grid-tests"
         "$tools/storage-grid-tests"
         # Report both PRs even when one of the checks fails.

@@ -2,6 +2,7 @@ import SwiftUI
 
 // Exercise the actual shim types on the build Mac with synthetic views and
 // a deterministic clock. This does not require a device or a photo library.
+private struct OtherGridView: View { var body: some View { EmptyView() } }
 private struct GridView: View { var body: some View { EmptyView() } }
 private struct SweeperView: View { var body: some View { EmptyView() } }
 private struct DragSelectionViewModifier: View { var body: some View { EmptyView() } }
@@ -18,6 +19,7 @@ struct StorageGridTests {
         checkScope()
         checkBursts()
         checkVisibility()
+        checkRenderedGrid()
         print("Storage grid checks passed")
     }
 
@@ -32,6 +34,7 @@ struct StorageGridTests {
             precondition(client.preview(unrelated) == nil)
             precondition(client.preview(preview) != nil)
             precondition(client.preview(otherSource) == nil)
+            precondition(client.preview(NavigationDestination<OtherGridView, SweeperView>()) == nil)
             precondition(client.preview(GridView()) == nil)
             precondition(client.preview(preview) != nil)
         }
@@ -48,8 +51,8 @@ struct StorageGridTests {
     }
 
     static func checkBursts() {
-        var gate = StorageRefresh()
-        let window = StorageRefresh.interval
+        var gate = ViewUpdateGate()
+        let window = ViewUpdateGate.interval
         var scheduled = 0
         var shown: [Int] = []
         var latest = 0
@@ -81,8 +84,8 @@ struct StorageGridTests {
     }
 
     static func checkVisibility() {
-        var gate = StorageRefresh()
-        let window = StorageRefresh.interval
+        var gate = ViewUpdateGate()
+        let window = ViewUpdateGate.interval
         precondition(!gate.appear())
         precondition(gate.evaluate(at: 0) == nil)
         let old = gate.revision
