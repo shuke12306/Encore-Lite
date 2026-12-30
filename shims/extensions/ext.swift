@@ -2,15 +2,6 @@ import SwiftUI
 import Observation
 import UIKit
 
-#if ENCORE_MOBILE && !ENCORE_IOS15
-// Keep the onChange entry points and their opaque result type intact. The
-// optional replacement only applies to the content immediately inside one
-// of the two storage-manager observers, never to the observer's callback.
-private let hasStorageGrid = ["com.google.one", "com.google.photos"].contains(Bundle.main.bundleIdentifier ?? "")
-@_silgen_name("encore_storage_content")
-@MainActor private func storageContent(_ view: Any, _ range: Bool) -> AnyView?
-#endif
-
 extension View {
   @_silgen_name("$s7SwiftUI4ViewPAAE19focusEffectDisabledyQrSbF")
   public func encore_focusEffectDisabled(_ disabled: Bool) -> some View {
@@ -21,9 +12,7 @@ extension View {
   public func encore_onChangeTwo<V: Equatable>(of value: V, initial: Bool, _ action: @escaping (V, V) -> Void) -> some View {
     var change = EncoreChange(value: value, initial: initial, action: action)
     #if ENCORE_MOBILE && !ENCORE_IOS15
-    if hasStorageGrid && V.self == Range<Int>.self {
-      change.replacement = storageContent(self, true)
-    }
+    change.replacement = StorageClient.current?.grid(self, observing: V.self)
     #endif
     return modifier(change)
   }
@@ -32,7 +21,7 @@ extension View {
   public func encore_onChangeZero<V: Equatable>(of value: V, initial: Bool, _ action: @escaping () -> Void) -> some View {
     var change = EncoreChange(value: value, initial: initial, action: { _,_ in action() })
     #if ENCORE_MOBILE && !ENCORE_IOS15
-    if hasStorageGrid { change.replacement = storageContent(self, false) }
+    change.replacement = StorageClient.current?.preview(self)
     #endif
     return modifier(change)
   }
