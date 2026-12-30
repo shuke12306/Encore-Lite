@@ -45,7 +45,7 @@ enum StorageClient: String {
             return name.contains("NavigationDestination") && name.contains("SweeperView")
                 && (name.contains("GridView") || name.contains("CleanupView"))
         }) else { return nil }
-        return AnyView(StorageRoute(source: AnyView(source)))
+        return AnyView(StorageRoute(source: source))
     }
 }
 
@@ -65,45 +65,85 @@ extension ModifiedContent: StorageLayer where Content: View, Modifier: ViewModif
     @MainActor fileprivate var gridContent: AnyView { AnyView(content) }
 }
 
-// The inner destination can be hidden inside SwiftUI's private cover.
-// Keep the already constructed view intact. Coalesce re-entrant evaluations
-// of this one observer and always replay its most recent input on the main
-// queue. Do not compare media, retain item keys, or replace the destination.
-private struct StorageFrame: View, Equatable {
+// iOS 16 can rebuild the cleanup grid while resolving its own destination.
+// Admit the leading update immediately. A second update inside the window
+// arms one trailing delivery. Until that delivery, later inputs only replace
+// the source held by SwiftUI. No timer is needed for a single update.
+struct StorageRefresh {
+    static let interval: UInt64 = 16_000_000 // nanoseconds
+    private(set) var revision: UInt = 0
+    private var deadline: UInt64 = 0
+    private var pending = false
+    private var visible = true
+
+    mutating func evaluate(at now: UInt64) -> UInt64? {
+        guard visible else { pending = true; return nil }
+        guard !pending else { return nil }
+        if now < deadline {
+            pending = true
+            return deadline
+        }
+        revision &+= 1
+        deadline = now + Self.interval
+        return nil
+    }
+
+    // A callback from an earlier presentation must not consume the next
+    // presentation's pending update. The next evaluation reads fresh input.
+    mutating func wake(_ ticket: UInt) -> Bool {
+        guard visible, pending, ticket == revision else { return false }
+        pending = false
+        deadline = 0
+        return true
+    }
+
+    mutating func disappear() { visible = false }
+
+    mutating func appear() -> Bool {
+        guard !visible else { return false }
+        visible = true
+        deadline = 0
+        return wake(revision)
+    }
+}
+
+private struct StorageFrame<Source: View>: View, Equatable {
     let revision: UInt
-    let source: AnyView
+    let source: Source
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.revision == rhs.revision }
     var body: some View { source }
 }
 
-private struct StorageRoute: View {
-    let source: AnyView
-    @StateObject private var pass = Pass()
+private final class StoragePass: ObservableObject {
+    private var refresh = StorageRefresh()
+    @Published private var replay = false
 
-    private final class Pass: ObservableObject {
-        private var revision: UInt = 0
-        private var evaluations = 0
-        @Published private var replay = false
-
-        @MainActor func next() -> UInt {
-            evaluations += 1
-            if evaluations == 1 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
-                    guard let self else { return }
-                    let skipped = self.evaluations > 3
-                    self.evaluations = 0
-                    if skipped {
-                        self.replay.toggle()
-                    }
-                }
+    @MainActor func next() -> UInt {
+        if let deadline = refresh.evaluate(at: DispatchTime.now().uptimeNanoseconds) {
+            let ticket = refresh.revision
+            DispatchQueue.main.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: deadline)) { [weak self] in
+                guard let self, self.refresh.wake(ticket) else { return }
+                self.replay.toggle()
             }
-            if evaluations <= 3 { revision &+= 1 }
-            return revision
         }
+        return refresh.revision
     }
+
+    @MainActor func appear() {
+        if refresh.appear() { replay.toggle() }
+    }
+
+    @MainActor func disappear() { refresh.disappear() }
+}
+
+private struct StorageRoute<Source: View>: View {
+    let source: Source
+    @StateObject private var pass = StoragePass()
 
     var body: some View {
         StorageFrame(revision: pass.next(), source: source).equatable()
+            .onAppear { pass.appear() }
+            .onDisappear { pass.disappear() }
     }
 }
 #endif

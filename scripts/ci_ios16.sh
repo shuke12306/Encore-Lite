@@ -49,6 +49,11 @@ case "${1:-}" in
         shasum -a 256 EncoreApps16.dylib | tee SHA256SUMS
         ;;
     test)
+        # Run the storage policy on the host as well as checking iOS linkage.
+        xcrun swiftc -parse-as-library -target arm64-apple-macosx13.0 -DENCORE_MOBILE \
+            shims/extensions/StorageGrid.swift tests/mobile/StorageGridTests.swift \
+            -o "$tools/storage-grid-tests"
+        "$tools/storage-grid-tests"
         # Report both PRs even when one of the checks fails.
         failed=()
         for client in older-section section encore-section strong-encore-section list-spacing animated-body; do
