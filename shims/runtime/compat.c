@@ -755,6 +755,11 @@ static void enc_note_failed_name(const char *name, size_t len, int translated) {
 // by scripts/modern/swiftrt/proto/lookup.cpp, which replaces this weak default
 // in builds that include it.
 __attribute__((weak, visibility("hidden")))
+int encore_resolve_tag_opaque(const char *name, size_t len, const void *const *args, enc_type_lookup *result) {
+    return 0;
+}
+
+__attribute__((weak, visibility("hidden")))
 int encore_resolve_type_name(size_t request, const char *name, size_t len, const void *const *args,
                              const void *substitution, int system_failed, enc_type_lookup *result) {
     return 0;
@@ -762,9 +767,10 @@ int encore_resolve_type_name(size_t request, const char *name, size_t len, const
 
 static enc_type_lookup enc_hook_type_by_name(size_t request, const char *name, size_t len, const void *const *args,
                                              const void *substitution, const void *witnesses) {
+    enc_type_lookup result;
+    if (encore_resolve_tag_opaque(name, len, args, &result)) return result;
     size_t tlen = len;
     const char *tname = encore_translate_mangled(name, len, &tlen);
-    enc_type_lookup result;
     if (encore_resolve_type_name(request, tname, tlen, args, substitution, 0, &result)) return result;
 #ifdef ENCORE_IOS15
     size_t plain = 0; const char *simple = enc_plain_existentials(tname, tlen, &plain);

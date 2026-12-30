@@ -53,7 +53,7 @@ bool encore_availability_check(uint32_t count, encore_build_version versions[]) 
 // yes for iOS 17 when the question comes from one of swift-perception's own functions: it points at the type of the registrar it
 // falls back to, or calls withObservationTracking. rewrite_app.py renames the import only in programs that contain the library, or
 // SwiftUIIntrospect, or SwiftUI's code for a Section (in_introspect and in_section below).
-typedef struct { const uint8_t *base, *text, *textEnd; struct { uintptr_t from, to; } data[8]; int segments; uintptr_t code, codeEnd; } image_ranges;
+typedef struct { const uint8_t *base, *text, *textEnd; struct { uintptr_t from, to; } data[8]; int segments; uintptr_t code, codeEnd; uint32_t minos; } image_ranges;
 
 static bool ranges_of(uintptr_t address, image_ranges *out) {
     Dl_info info;
@@ -63,8 +63,14 @@ static bool ranges_of(uintptr_t address, image_ranges *out) {
     const uint8_t *at = (const uint8_t *)(h + 1); intptr_t slide = 0;
     *out = (image_ranges){.base = info.dli_fbase};
     for (uint32_t i = 0; i < h->ncmds; i++, at += ((const struct load_command *)at)->cmdsize) {
+        const struct load_command *lc = (const void *)at;
+        if (lc->cmd == LC_BUILD_VERSION) {
+            const struct build_version_command *bv = (const void *)at;
+            if (bv->platform == PLATFORM_IOS) out->minos = bv->minos;
+            continue;
+        }
+        if (lc->cmd != LC_SEGMENT_64) continue;
         const struct segment_command_64 *g = (const void *)at;
-        if (g->cmd != LC_SEGMENT_64) continue;
         if (!strncmp(g->segname, "__TEXT", 16)) {
             slide = (intptr_t)h - (intptr_t)g->vmaddr;
             out->text = out->base; out->textEnd = out->base + g->vmsize;
@@ -172,7 +178,11 @@ static bool in_introspect(uintptr_t address) {
 #ifndef ENCORE_MODERN
 #define CREATE "6create10isExpanded7content6header6footerACyxq_q0_GAA7BindingVySbGSg_q_xq0_tFZ"
 extern const char newestCreate __asm__("_$s7SwiftUI7SectionV" CREATE), expandedCreate __asm__("_$s7EncoreX7SectionV" CREATE), expandedType __asm__("_$s7EncoreX7SectionVMa");
-extern const char tagModifierType __asm__("_$s7SwiftUI24_TagTraitWritingModifierVMa");
+extern const char tagModifierViewMc __asm__("_$s7SwiftUI24_TagTraitWritingModifierVyxGAA04ViewF0AAMc");
+typedef struct { const void *value; size_t state; } encore_md_resp;
+typedef struct { uintptr_t word[4]; } encore_tag_lookup;
+extern __attribute__((swiftcall)) encore_md_resp encore_tag_modifier_md(size_t request, const void *tag_type, const void *hashable_wt)
+    __asm__("_$s7SwiftUI24_TagTraitWritingModifierVMa");
 // Whether `address` is in SwiftUI's own code for making a Section, which newer SDKs compile into the app: with iOS 26's function, or with the
 // four fields of iOS 17, or with the three before. Unoptimized code asks for the version although the app needs iOS 18. WeakAvailability.c
 // has given this program the Section with four fields, so three do not fit, and Chrome ended as its menu opened (issues 83, 131 and 141).
@@ -197,33 +207,101 @@ static bool in_section(uintptr_t address) {
 }
 #undef CREATE
 
-// Whether `address` is in SwiftUI's emitted opaque-type accessor for View.tag(_:includeOptional:).
-// An app built for iOS 26 folds `#available(iOS 26, *)` in its own code and constructs
-// ModifiedContent<_, _TagTraitWritingModifier<V>>, while the emitted opaque-type metadata and
-// conformance accessors still ask for iOS 26 at run time. Answered truthfully on iOS 16, they return
-// the older nested _TraitWritingModifier<TagValueTraitKey<...>> layout, whose second payload reads
-// past the modifier and crashes in initializeWithCopy / swift_retain.
-static bool in_tag(uintptr_t address) {
+// Classify a SwiftUI View.tag(_:includeOptional:) emitted runtime-available accessor:
+// 0 = not a tag accessor (or image minos < iOS 26), 1 = underlying type metadata, 2 = View conformance.
+static int classify_tag_accessor(uintptr_t address, bool require_minos26) {
     enum { FAR = 1024 };
     image_ranges r;
-    if ((address & 3) || !ranges_of(address, &r)) return false;
+    if ((address & 3) || !ranges_of(address, &r)) return 0;
+    if (require_minos26 && r.minos < 0x1A0000) return 0;
     static const void *legacyTag; static dispatch_once_t once;
     dispatch_once(&once, ^{ legacyTag = dlsym(RTLD_DEFAULT, "$s7SwiftUI16TagValueTraitKeyVMa"); });
-    if (!legacyTag) return false;
+    if (!legacyTag) return 0;
     const uint32_t *first = (const uint32_t *)r.code, *last = (const uint32_t *)r.codeEnd, *at = (const uint32_t *)address, *from = at;
-    bool newer = false, older = false;
+    bool newer = false, older = false, conf = false;
+    uintptr_t pages[32] = {0};
     while (from > first && at - from < FAR && !(begins(*from) && leaves(from[-1]))) from--;
     for (const uint32_t *p = from; p < last && p - at < FAR && !(p > at && begins(*p) && leaves(p[-1])); p++) {
-        if (!calls(*p)) continue;
-        const uint32_t *stub = called(p);
-        if (!in_text(&r, (uintptr_t)stub) || (stub[0] & 0x9F00001F) != 0x90000010 || (stub[1] & 0xFFC003FF) != 0xF9400210) continue;
-        const uintptr_t slot = page_of(stub[0], (uintptr_t)stub) + ((stub[1] >> 10 & 0xFFF) << 3);
-        if (!in_data(&r, slot, 8)) continue;
-        const void *function = *(const void *const *)slot;
-        newer |= function == &tagModifierType;
-        older |= function == legacyTag;
+        const uint32_t insn = *p;
+        if ((insn & 0x9F000000) == 0x90000000) {
+            pages[insn & 31] = page_of(insn, (uintptr_t)p);
+        } else if ((insn & 0xFFC00000) == 0xF9400000) {
+            const uint32_t rn = insn >> 5 & 31;
+            if (pages[rn]) {
+                const uintptr_t slot = pages[rn] + ((insn >> 10 & 0xFFF) << 3);
+                if (!(slot & 7) && in_data(&r, slot, 8) && *(const void *const *)slot == &tagModifierViewMc) conf = true;
+            }
+            pages[insn & 31] = 0;
+        } else if (calls(insn)) {
+            const uint32_t *stub = called(p);
+            if (!in_text(&r, (uintptr_t)stub) || (stub[0] & 0x9F00001F) != 0x90000010 || (stub[1] & 0xFFC003FF) != 0xF9400210) continue;
+            const uintptr_t slot = page_of(stub[0], (uintptr_t)stub) + ((stub[1] >> 10 & 0xFFF) << 3);
+            if (!in_data(&r, slot, 8)) continue;
+            const void *function = *(const void *const *)slot;
+            newer |= function == (const void *)&encore_tag_modifier_md;
+            older |= function == legacyTag;
+        }
     }
-    return newer && older;
+    return (newer && older) ? (conf ? 2 : 1) : 0;
+}
+
+static bool in_tag(uintptr_t address) { return classify_tag_accessor(address, false) != 0; }
+
+// Intercept Swift's 0x09 AccessorFunctionReference in swift_getTypeByMangledName (called by both
+// swift_getOpaqueTypeMetadata and swift_getOpaqueTypeConformance) for iOS 26+ binaries' emitted
+// View.tag(_:includeOptional:)QOMQ accessors. This works even when a binary statically links a
+// custom compiler-rt OS-version check (e.g. sysctlbyname) instead of __availability_version_check.
+__attribute__((visibility("hidden")))
+int encore_resolve_tag_opaque(const char *name, size_t len, const void *const *args, encore_tag_lookup *result) {
+    if (!name || !args || len < 5) return 0;
+    const unsigned char first = (unsigned char)name[0];
+    if (first != 0xff && first != 0x09) return 0;
+    size_t k = 0;
+    while (k < len && (unsigned char)name[k] == 0xff) k++;
+    if (k + 5 != len || (unsigned char)name[k] != 0x09) return 0;
+    int32_t offset = 0;
+    memcpy(&offset, name + k + 1, sizeof offset);
+    const uintptr_t fn = (uintptr_t)(name + k + 1) + (intptr_t)offset;
+    if (fn & 3) return 0;
+    // Cache classification keyed by accessor address; low 2 bits: 1 = non-tag, 2 = metadata, 3 = conformance.
+    static _Atomic uintptr_t tag_known[64];
+    _Atomic uintptr_t *slot = &tag_known[(fn >> 2) % 64];
+    const uintptr_t seen = atomic_load_explicit(slot, memory_order_relaxed);
+    int kind = 0;
+    if ((seen & ~(uintptr_t)3) == fn && (seen & 3)) {
+        kind = (int)(seen & 3) - 1;
+    } else {
+        kind = classify_tag_accessor(fn, true);
+        atomic_store_explicit(slot, fn | (uintptr_t)(kind + 1), memory_order_relaxed);
+    }
+    if (!kind) return 0;
+
+    typedef encore_md_resp (*mc_md_fn)(size_t, const void *, const void *);
+    typedef const void *(*get_wt_fn)(const void *, const void *, const void *const *);
+    static mc_md_fn modified_content_md;
+    static const void *modified_content_view_mc;
+    static get_wt_fn get_witness_table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        modified_content_md = (mc_md_fn)dlsym(RTLD_DEFAULT, "$s7SwiftUI15ModifiedContentVMa");
+        modified_content_view_mc = dlsym(RTLD_DEFAULT, "$s7SwiftUI15ModifiedContentVyxq_GAA4ViewA2aERzAA0E8ModifierR_rlMc");
+        get_witness_table = (get_wt_fn)dlsym(RTLD_DEFAULT, "swift_getWitnessTable");
+    });
+    if (!modified_content_md) return 0;
+    if (kind == 1) {
+        encore_md_resp mod = encore_tag_modifier_md(0xff, args[1], args[3]);
+        encore_md_resp mc = modified_content_md(0, args[0], mod.value);
+        *result = (encore_tag_lookup){{(uintptr_t)mc.value, mc.state, 0, 0}};
+        return 1;
+    }
+    if (!modified_content_view_mc || !get_witness_table) return 0;
+    encore_md_resp mod = encore_tag_modifier_md(0xff, args[1], args[3]);
+    encore_md_resp mc = modified_content_md(0xff, args[0], mod.value);
+    const void *modWT = get_witness_table(&tagModifierViewMc, mod.value, NULL);
+    const void *conds[2] = { args[2], modWT };
+    const void *mcWT = get_witness_table(modified_content_view_mc, mc.value, conds);
+    *result = (encore_tag_lookup){{(uintptr_t)mcWT, 0, 0, 0}};
+    return 1;
 }
 #else
 static bool in_section(uintptr_t address) { (void)address; return false; }
