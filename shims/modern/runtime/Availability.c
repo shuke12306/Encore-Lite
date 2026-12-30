@@ -208,12 +208,12 @@ static bool in_section(uintptr_t address) {
 #undef CREATE
 
 // Classify a SwiftUI View.tag(_:includeOptional:) emitted runtime-available accessor:
-// 0 = not a tag accessor (or image minos < iOS 26), 1 = underlying type metadata, 2 = View conformance.
-static int classify_tag_accessor(uintptr_t address, bool require_minos26) {
+// 0 = not a tag accessor (or image minos < min_version), 1 = underlying type metadata, 2 = View conformance.
+static int classify_tag_accessor(uintptr_t address, uint32_t min_version) {
     enum { FAR = 1024 };
     image_ranges r;
     if ((address & 3) || !ranges_of(address, &r)) return 0;
-    if (require_minos26 && r.minos < 0x1A0000) return 0;
+    if (r.minos < min_version) return 0;
     static const void *legacyTag; static dispatch_once_t once;
     dispatch_once(&once, ^{ legacyTag = dlsym(RTLD_DEFAULT, "$s7SwiftUI16TagValueTraitKeyVMa"); });
     if (!legacyTag) return 0;
@@ -245,7 +245,7 @@ static int classify_tag_accessor(uintptr_t address, bool require_minos26) {
     return (newer && older) ? (conf ? 2 : 1) : 0;
 }
 
-static bool in_tag(uintptr_t address) { return classify_tag_accessor(address, false) != 0; }
+static bool in_tag(uintptr_t address, uint32_t ver) { return classify_tag_accessor(address, ver) != 0; }
 
 // Intercept Swift's 0x09 AccessorFunctionReference in swift_getTypeByMangledName (called by both
 // swift_getOpaqueTypeMetadata and swift_getOpaqueTypeConformance) for iOS 26+ binaries' emitted
@@ -262,17 +262,44 @@ int encore_resolve_tag_opaque(const char *name, size_t len, const void *const *a
     int32_t offset = 0;
     memcpy(&offset, name + k + 1, sizeof offset);
     const uintptr_t fn = (uintptr_t)(name + k + 1) + (intptr_t)offset;
-    if (fn & 3) return 0;
-    // Cache classification keyed by accessor address; low 2 bits: 1 = non-tag, 2 = metadata, 3 = conformance.
-    static _Atomic uintptr_t tag_known[64];
-    _Atomic uintptr_t *slot = &tag_known[(fn >> 2) % 64];
-    const uintptr_t seen = atomic_load_explicit(slot, memory_order_relaxed);
-    int kind = 0;
-    if ((seen & ~(uintptr_t)3) == fn && (seen & 3)) {
-        kind = (int)(seen & 3) - 1;
-    } else {
-        kind = classify_tag_accessor(fn, true);
-        atomic_store_explicit(slot, fn | (uintptr_t)(kind + 1), memory_order_relaxed);
+    if (!fn || (fn & 3)) return 0;
+    // Lock-free open-addressing cache keyed by accessor address; low 2 bits:
+    // 0 = empty, 1 = non-tag, 2 = metadata, 3 = conformance.
+    enum { TAG_CACHE_SIZE = 4096, TAG_CACHE_MASK = TAG_CACHE_SIZE - 1, TAG_CACHE_PROBE = 16 };
+    static _Atomic uintptr_t tag_known[TAG_CACHE_SIZE];
+    const uint32_t start = ((uint32_t)(fn >> 2) * 2654435761u) & TAG_CACHE_MASK;
+    int kind = -1;
+    uint32_t empty_idx = TAG_CACHE_SIZE;
+    for (uint32_t step = 0; step < TAG_CACHE_PROBE; step++) {
+        const uint32_t idx = (start + step) & TAG_CACHE_MASK;
+        const uintptr_t seen = atomic_load_explicit(&tag_known[idx], memory_order_relaxed);
+        if (seen == 0) {
+            empty_idx = idx;
+            break;
+        }
+        if ((seen & ~(uintptr_t)3) == fn) {
+            kind = (int)(seen & 3) - 1;
+            break;
+        }
+    }
+    if (kind < 0) {
+        kind = classify_tag_accessor(fn, 0x1A0000);
+        const uintptr_t val = fn | (uintptr_t)(kind + 1);
+        if (empty_idx < TAG_CACHE_SIZE) {
+            uintptr_t expected = 0;
+            if (!atomic_compare_exchange_strong_explicit(&tag_known[empty_idx], &expected, val,
+                                                         memory_order_relaxed, memory_order_relaxed)) {
+                for (uint32_t step = 0; step < TAG_CACHE_PROBE; step++) {
+                    const uint32_t idx = (start + step) & TAG_CACHE_MASK;
+                    expected = 0;
+                    if (atomic_compare_exchange_strong_explicit(&tag_known[idx], &expected, val,
+                                                                 memory_order_relaxed, memory_order_relaxed)) break;
+                    if ((expected & ~(uintptr_t)3) == fn) break;
+                }
+            }
+        } else {
+            atomic_store_explicit(&tag_known[start], val, memory_order_relaxed);
+        }
     }
     if (!kind) return 0;
 
@@ -305,7 +332,7 @@ int encore_resolve_tag_opaque(const char *name, size_t len, const void *const *a
 }
 #else
 static bool in_section(uintptr_t address) { (void)address; return false; }
-static bool in_tag(uintptr_t address) { (void)address; return false; }
+static bool in_tag(uintptr_t address, uint32_t ver) { (void)address; (void)ver; return false; }
 #endif
 
 // Unoptimized Swift asks through a function that only passes the question on. Then it is its caller that matters.
@@ -338,7 +365,7 @@ __attribute__((used)) static bool perception_check(uint32_t count, encore_build_
         yes = in_perception(ra) || (caller && in_perception(caller));
         if (!yes && ver == 0x110000) yes = in_introspect(ra) || (caller && (in_introspect(caller) || in_section(caller)));
     } else {
-        yes = in_tag(ra) || (caller && in_tag(caller));
+        yes = in_tag(ra, ver) || (caller && in_tag(caller, ver));
     }
     atomic_store_explicit(entry, key | yes, memory_order_relaxed);
     return yes;

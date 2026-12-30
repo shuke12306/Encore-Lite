@@ -92,6 +92,9 @@ private func refreshBatch(_ batch: Set<ReaderDependency>, ticket: RefreshTicket,
       return stale
     }
     if !stale.isEmpty {
+      // Only fall back to a whole-window refresh if targeted graph invalidation
+      // did not satisfy all readers on the first pass.
+      if delays.count == 3 { windowChange() }
       refreshBatch(stale, ticket: ticket, delays: Array(delays.dropFirst()))
     }
   }
@@ -482,7 +485,6 @@ public struct ObservationRegistrar: Sendable {
     observationLog("write \(Subject.self).\(Member.self) \(keyPath) views=\(views?.count ?? 0) main=\(pthread_main_np())")
     if let views {
       scheduleReaders(ReaderChange(source: extent.source, key: keyPath), views)
-      if viewReader() == 0 { windowChange() }
     }
     #else
     context.didSet(subject, keyPath: keyPath)
