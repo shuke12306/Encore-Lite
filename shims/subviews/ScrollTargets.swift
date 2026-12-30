@@ -276,58 +276,9 @@ extension VStack: TargetStack {
         return AnyView(VStack<_VariadicView.Tree<MarkedChildren, Content>>(alignment: part(self, "alignment") ?? .center, spacing: part(self, "spacing", CGFloat?.self) ?? nil) { _VariadicView.Tree(MarkedChildren(targets: targets, content: inside)) { inside } })
     }
 }
-// SwiftUI 16 may keep asking for the list of pages during the initial
-// scrollTo. Preserve ForEach's lazy, single-child structure and the IDView
-// the client already supplies. Do not resolve a variadic tree per page.
-@MainActor private protocol MediaRows {
-    func mediaStack(_ targets: ScrollTargets, alignment: VerticalAlignment,
-                    spacing: CGFloat?, pinned: PinnedScrollableViews) -> AnyView?
-}
-
-private protocol MediaIdentifier {
-    static var originalID: AnyKeyPath { get }
-}
-
-extension ForEach: MediaIdentifier where ID == String, Data.Element: Identifiable, Data.Element.ID == String {
-    fileprivate static var originalID: AnyKeyPath { \Data.Element.id }
-}
-
-extension ForEach: MediaRows where ID == String, Content: View {
-    fileprivate func mediaStack(_ targets: ScrollTargets, alignment: VerticalAlignment,
-                                spacing: CGFloat?, pinned: PinnedScrollableViews) -> AnyView? {
-        let shape = String(describing: Content.self)
-        guard shape.contains("IDView"), shape.contains("FetchedImage"), shape.contains("Player") else { return nil }
-        // Do not evaluate any row closures to discover IDs. Only use the
-        // original key path if the runtime exposes it on this ForEach.
-        let generator = Mirror(reflecting: self).children.first { $0.label == "idGenerator" }?.value
-        var path = generator.flatMap { value in
-            Mirror(reflecting: value).children.compactMap { $0.value as? KeyPath<Data.Element, String> }.first
-        }
-        if path == nil, let source = Self.self as? any MediaIdentifier.Type {
-            path = source.originalID as? KeyPath<Data.Element, String>
-        }
-        guard let path else {
-            StorageProbe.note("pager native rows without exposed key path")
-            return nil
-        }
-        StorageProbe.note("pager direct rows")
-        return AnyView(LazyHStack(alignment: alignment, spacing: spacing, pinnedViews: pinned) {
-            SwiftUI.ForEach(data, id: path) { element in
-                content(element).background(MarkerView(identity: AnyHashable(element[keyPath: path]), targets: targets))
-            }
-        })
-    }
-}
-
 extension LazyHStack: TargetStack {
-    @MainActor func marked(_ targets: ScrollTargets) -> AnyView {
+    func marked(_ targets: ScrollTargets) -> AnyView {
         guard let inside = EncoreViews.content(self, Content.self) else { return AnyView(self) }
-        if StorageProbe.app != nil, let rows = inside as? any MediaRows,
-           let direct = rows.mediaStack(targets, alignment: part(self, "alignment") ?? .center,
-                                        spacing: part(self, "spacing", CGFloat?.self) ?? nil,
-                                        pinned: part(self, "pinnedViews") ?? []) {
-            return direct
-        }
         return AnyView(LazyHStack<_VariadicView.Tree<MarkedChildren, Content>>(alignment: part(self, "alignment") ?? .center, spacing: part(self, "spacing", CGFloat?.self) ?? nil, pinnedViews: part(self, "pinnedViews") ?? []) { _VariadicView.Tree(MarkedChildren(targets: targets, content: inside)) { inside } })
     }
 }
@@ -402,30 +353,13 @@ extension View {
     func snapping(_ snap: ScrollTargets.Snap?, custom: Any?) -> some View { WithTargets(content: background(custom.map { _ in TargetsFinder() })) { if let snap { $0.snap = snap }; if let custom { $0.custom = custom } } }
 
     @_silgen_name("$s7SwiftUI4ViewPAAE14scrollPosition2id6anchorQrAA7BindingVyqd__SgG_AA9UnitPointVSgtSHRd__lF")
-    public func encoreScrollID<ID: Hashable>(id: Binding<ID?>, anchor: UnitPoint?) -> some View {
-        let shape = StorageProbe.app != nil && ID.self == String.self ? String(describing: Self.self) : ""
-        return modifier(FollowID(id: id, anchor: anchor, media: shape.contains("LazyHStack") && shape.contains("FetchedImage") && shape.contains("Player")))
-    }
+    public func encoreScrollID<ID: Hashable>(id: Binding<ID?>, anchor: UnitPoint?) -> some View { modifier(FollowID(id: id, anchor: anchor)) }
 }
 private struct FollowID<ID: Hashable>: ViewModifier {
     @Binding var id: ID?
     let anchor: UnitPoint?
-    let media: Bool
     let kept = State(initialValue: Reported())
-    final class Reported { var id: ID?; var isReady = false; var request = 0 }
-
-    @MainActor private func move(_ proxy: ScrollViewProxy, to target: ID, reported: Reported) {
-        guard media else { proxy.scrollTo(target, anchor: anchor); return }
-        StorageProbe.note("pager queued")
-        reported.request &+= 1
-        let revision = reported.request
-        DispatchQueue.main.async {
-            guard revision == reported.request, id == target else { return }
-            StorageProbe.note("pager positioning")
-            proxy.scrollTo(target, anchor: anchor)
-            StorageProbe.note("pager positioned")
-        }
-    }
+    final class Reported { var id: ID?; var isReady = false }
 
     func body(content: Content) -> some View {
         let reported = kept.wrappedValue
@@ -439,13 +373,9 @@ private struct FollowID<ID: Hashable>: ViewModifier {
                 reported.id = front
                 id = front
             }
-            .onAppear {
-                if media { StorageProbe.note("pager appeared") }
-                if let id { move(proxy, to: id, reported: reported) }
-            }
-            .onDisappear { if media { reported.request &+= 1 } }
+            .onAppear { if let id { proxy.scrollTo(id, anchor: anchor) } }
             .onChange(of: id) { target in
-                if let target, target != reported.id { move(proxy, to: target, reported: reported) }
+                if let target, target != reported.id { proxy.scrollTo(target, anchor: anchor) }
                 reported.id = nil
             }
         }

@@ -67,7 +67,8 @@ extension View {
     }
     @_silgen_name("$s7SwiftUI4ViewPAAE21scrollIndicatorsFlash7triggerQrqd___tSQRd__lF")
     public func encoreFlashChange<Trigger: Equatable>(trigger: Trigger) -> some View {
-        background(GeometryProbe(transform: { _ in trigger }, action: { _, _, scroll in scroll.flashScrollIndicators() }))
+        if StorageProbe.app != nil { StorageProbe.flash() }
+        return modifier(FlashTrigger(trigger: trigger))
     }
     @_silgen_name("$s7SwiftUI4ViewPAAE14contentMargins_3forQr12CoreGraphics7CGFloatV_AA22ContentMarginPlacementVtF")
     public func encoreUniformMargin(_ length: CGFloat, for placement: ContentMarginPlacement) -> some View {
@@ -87,5 +88,15 @@ extension View {
     }
     @_silgen_name("$s7SwiftUI4ViewPAAE19typesettingLanguage_9isEnabledQr10Foundation6LocaleV0E0V_SbtF")
     public func encoreTypeset(_ language: Locale.Language, isEnabled: Bool) -> some View { self }
+}
+
+// Keep a typed boundary for the grid's destination, which sits directly
+// outside the indicator trigger in both clients.
+private struct FlashTrigger<Value: Equatable>: ViewModifier, StorageIndicator {
+    let trigger: Value
+    func body(content: Content) -> some View {
+        content.background(GeometryProbe(transform: { _ in trigger },
+                                         action: { _, _, scroll in scroll.flashScrollIndicators() }))
+    }
 }
 #endif
