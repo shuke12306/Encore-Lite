@@ -42,6 +42,13 @@ static inline NSString *ELReason(NSString *reason) {
             @"its program could not be rewritten": @"无法改写主程序",
             @"cannot write the record": @"无法写入记录",
             @"unknown error": @"未知错误",
+            @"nobody is signed in to the App Store": @"App Store 尚未登录",
+            // What encore-decrypt says (reason in encore-decrypt.go), after "decryption failed (1): ".
+            @"the app was downloaded with another Apple ID": @"此 App 是用其他 Apple ID 下载的",
+            @"Apple did not authorize this device for the Apple ID": @"Apple 未授权此设备使用该 Apple ID",
+            @"this network refuses Apple's download server; try another one, or turn the VPN off or on": @"当前网络无法访问 Apple 下载服务器，请更换网络，或者关闭或打开 VPN 后重试",
+            @"a download did not finish; check the connection and try again": @"下载未完成，请检查网络连接后重试",
+            @"iOS stopped it, probably because memory was short": @"iOS 提前终止了任务，可能是内存不足",
         };
         prefixes = @{
             @"decryption failed (": @"解密失败 (",
@@ -73,6 +80,11 @@ static inline NSString *ELReason(NSString *reason) {
         };
     });
     if (messages[reason]) return messages[reason];
+    NSRange why = [reason rangeOfString:@"): "];
+    if ([reason hasPrefix:@"decryption failed ("] && why.length) {
+        NSString *said = [reason substringFromIndex:NSMaxRange(why)];
+        return [NSString stringWithFormat:@"%@%@)：%@", prefixes[@"decryption failed ("], [reason substringWithRange:NSMakeRange(19, why.location - 19)], messages[said] ?: said];
+    }
     for (NSString *prefix in prefixes)
         if ([reason hasPrefix:prefix]) return [prefixes[prefix] stringByAppendingString:[reason substringFromIndex:prefix.length]];
     for (NSString *suffix in suffixes)

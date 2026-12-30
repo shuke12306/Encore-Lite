@@ -34,12 +34,14 @@ def main():
     jobs.append(('update list', ['update_list.py']))
     jobs.append(('IPA files', ['ipa_files.py']))
     jobs.append(('iOS 17', ['system17.py']))
+    jobs.append(('decryption and text', ['decrypt_and_text.py']))
     jobs += [('classic ' + app, ['classic_fixups.py', str(HERE.parents[1] / 'local/rewrite' / app / 'decrypted')])
              for app in ('com.airbnb.app', 'com.ubercab.UberClient', 'com.duolingo.DuolingoMobile', 'com.getdropbox.Dropbox')]
     jobs.append(('extension stand-ins', ['extension_standins.py']))
     jobs += [('renames', ['renames.py'])] + [('standalone ' + app, ['standalone.py', app]) for app in STANDALONE]
     jobs += [('%s %s' % (name, app), [*command, app]) for app in APPS for name, command in each]
     jobs.append(('unavailable', ['unavailable.py']))
+    jobs.append(('left out by the store', ['left_out.py']))
 
     def run(job):
         name, command = job

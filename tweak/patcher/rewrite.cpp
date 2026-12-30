@@ -80,7 +80,7 @@ void setWeak(Bytes &d, const Import &e, bool weak) {
 }
 
 // Frameworks absent from iOS 16 whose every import is therefore missing.
-const std::set<std::string> kUnmapped = {"libswiftObservation", "MarketplaceKit", "Symbols", "libswiftSynchronization",
+const std::set<std::string> kUnmapped = {"libswiftObservation", "MarketplaceKit", "Symbols", "libswiftSynchronization", "libswiftCompatibilitySpan",
                                          "libswift_errno", "libswift_stdio", "libswift_signal"};
 const std::set<std::string> kSplitOverlays = {"libswift_errno", "libswift_stdio", "libswift_signal"};
 // The only modules whose missing functions get a zero-returning stand-in: apps guard the others at the feature level.
@@ -215,6 +215,14 @@ std::vector<uint64_t> unneeded(const Bytes &d, const std::vector<Import> &import
 }
 
 } // namespace
+
+const char *const kSpanLibrary = "libswiftCompatibilitySpan.dylib";
+static bool isOwnSpan(const std::string &path) { return path[0] == '@' && ends(path, std::string("/") + kSpanLibrary); }
+bool encore_loads_span(const Bytes &d) {
+    bool yes = false;
+    eachCommand(d, [&](uint32_t cmd, uint32_t, uint64_t at) { if (cmd == LC_DYLIB) yes |= isOwnSpan(cstring(d, at + load<uint32_t>(d, at + 8))); });
+    return yes;
+}
 
 std::string encore_library_leaf(const std::string &path) {
     std::string b = path.substr(path.rfind('/') + 1);
@@ -510,6 +518,7 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
     const std::vector<std::string> libs = info.libraries;
     try { for (auto &e : encore_parse_reexports(original)) info.entries.push_back(std::move(e)); }
     catch (const std::runtime_error &) {}                    // a table we cannot read stays as it is
+    if (S.lacksSpan) for (auto &e : info.entries) if (isOwnSpan(e.library)) e.library = std::string("/usr/lib/swift/") + kSpanLibrary;      // like any other iOS lacks
     Bytes data = std::move(original);
     if (uint64_t name = newerHooks(data, S.runtimeHooks)) { memset(data.data() + name, 0, 16); memcpy(data.data() + name, S.runtimeHooks.data(), std::min<size_t>(16, S.runtimeHooks.size())); }
     const uint32_t ncmds = load<uint32_t>(data, 16), sizeofcmds = load<uint32_t>(data, 20);
@@ -542,6 +551,7 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
             // A system library iOS 16 does not ship would stop dyld; its imports are redirected or weak below.
             if (starts(path, "/System/Library/") || starts(path, "/usr/lib/swift/"))
                 weak |= absentFramework(path) || found.unavailable.count(encore_library_leaf(path));
+            weak |= S.lacksSpan && isOwnSpan(path);
             if (weak) store<uint32_t>(data, at, LC_WEAK);
         }
     });
@@ -709,6 +719,8 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
         }
         if (kSplitOverlays.count(leaf) && S.splitOverlaySymbols.count(n)) { if (e.weak) setWeak(data, e, false); continue; }
         if (std::string back = returnedTo(e); !back.empty()) { setOrdinal(data, e, overlayLeaf(back).empty() ? ordinalOf.at(back) : overlayOrdinal(back)); continue; }
+        // Also a weak one: an app that links all of SwiftUI weakly got iOS 16's own type called Tab with our functions for it (Coursera).
+        if (forced.count(n) && inExports(n)) { setOrdinal(data, e, compat); report.redirected++; continue; }
         if (e.weak) {
             bool overlay = inOverlay(leaf, n);
             std::string moved = movedProvider(e);
@@ -726,7 +738,6 @@ Bytes encore_rewrite_macho(Bytes original, const RewriteSettings &S, const Findi
             setWeak(data, e, true);
             continue;
         }
-        if (forced.count(n) && inExports(n)) { setOrdinal(data, e, compat); report.redirected++; continue; }
         bool overlay = inOverlay(leaf, n);
         if (!missingHere(e, leaf, overlay)) continue;
         std::string moved = movedProvider(e);
@@ -883,6 +894,7 @@ bool encore_needs_rewrite(const Bytes &original, const RewriteSettings &S, const
         info = encore_parse_imports(original);
     } catch (const std::runtime_error &) { return false; }
     try { for (auto &e : encore_parse_reexports(original)) info.entries.push_back(std::move(e)); } catch (const std::runtime_error &) {}
+    if (S.lacksSpan && encore_loads_span(original)) return true;
     if (!unneeded(original, info.entries, sys).empty() || newerHooks(original, S.runtimeHooks)) return true;
     auto known = [](const std::map<std::string, std::unordered_set<std::string>> &m, const std::string &leaf, const std::string &n) {
         auto it = m.find(leaf); return it != m.end() && it->second.count(n) != 0;

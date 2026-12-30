@@ -310,12 +310,32 @@ def compile_objects(work, modern=False, ios15=False):
         if not modern:
             # iOS 26, most of it written for iOS 17 first: glass, corners, and the analysis of speech.
             compat = ROOT / 'tweak/ios17/compat'
-            sw('EncoreGlass', [compat / 'Glass17.swift', 'swiftui/Corners26.swift'], 'glass.o', 'SwiftUI', extra=checks_off + noauto + ['-suppress-warnings'])
+            sw('EncoreGlass', [compat / 'Glass17.swift', compat / 'Text26.swift', 'swiftui/Corners26.swift'], 'glass.o', 'SwiftUI', extra=checks_off + noauto + ['-suppress-warnings', '-enable-experimental-feature', 'ModuleSelector'])
+            sw('EncoreLineHeight', [compat / 'LineHeight26.swift'], 'line-height.o', 'CoreText', extra=checks_off + noauto + ['-suppress-warnings', '-enable-experimental-feature', 'ModuleSelector'])
             for name, source, abi in (('EncoreRoles26', 'swiftui/Roles26.swift', None), ('EncoreCorners', 'uikit/Corners26.swift', 'UIKit'),
                                       ('EncoreSpeech', 'frameworks/Speech26.swift', 'Speech'), ('EncoreIntents26', 'frameworks/Intents26.swift', 'AppIntents'),
                                       ('EncoreSwift26', compat / 'Swift26.swift', 'Swift'), ('EncoreSmall26', compat / 'Small26.swift', None)):
                 sw(name, [source], name + '.o', abi, extra=checks_off + noauto + ['-suppress-warnings', '-Xfrontend', '-disable-cross-import-overlays'])
             c(compat / 'System26.m')
+            def enumerated():
+                # The SDK has these conformances itself, which leaves no room for others: they are taken out of a copy of its interface, as
+                # tweak/ios17/build_compat.py does.
+                plain = ROOT / 'build/swift-plain'
+                home = plain / 'Swift.swiftmodule'
+                home.mkdir(parents=True, exist_ok=True)
+                source = Path(sdk) / 'usr/lib/swift/Swift.swiftmodule/arm64e-apple-ios-macabi.swiftinterface'
+                text, times = re.subn(r'(?m)^extension Swift(?:\.|::)EnumeratedSequence(?: : Swift(?:\.|::)(?:Bidirectional|RandomAccess)?Collection|\.(?:Swift::)?Index)\b[^\n]*\{(?:\n(?!\}).*)*\n\}$', '', source.read_text())
+                if times < 4:
+                    raise ValueError('The SDK has no enumerated collections')
+                if not (home / source.name).exists() or (home / source.name).read_text() != text:
+                    (home / source.name).write_text(text)
+                run(swift + cat + noauto + checks_off + ['-suppress-warnings', '-I', plain, '-module-cache-path', plain / 'cache',
+                    '-Xfrontend', '-disable-implicit-concurrency-module-import', '-Xfrontend', '-disable-implicit-string-processing-module-import',
+                    '-module-name', 'EncoreEnumerated', '-Xfrontend', '-module-abi-name', '-Xfrontend', 'Swift',
+                    '-emit-object', compat / 'Enumerated26.swift', '-o', 'Enumerated26.o'])
+                target_platform(work / 'Enumerated26.o')
+            objects.append(work / 'Enumerated26.o')
+            pending.append(compilers.submit(enumerated))
         if not ios15:
             sw('EncoreIntentControls', ['swiftui/IntentControls.swift'], 'intent-controls.o', '_AppIntents_SwiftUI')
         sw('EncoreWidgetKitMissing', ['swiftui/Controls.swift'], 'widgetkit.o', 'WidgetKit')

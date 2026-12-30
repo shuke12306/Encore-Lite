@@ -47,7 +47,7 @@ LOCAL = os.path.join(ROOT, 'local')
 # the compat library / device shim. Every unresolved import from these leaves
 # is considered missing on iOS 16.
 UNMAPPED_LIBS = {'libswiftObservation', 'MarketplaceKit', 'Symbols',
-                 'libswiftSynchronization', 'libswift_errno', 'libswift_stdio',
+                 'libswiftSynchronization', 'libswiftCompatibilitySpan', 'libswift_errno', 'libswift_stdio',
                  'libswift_signal'}
 
 # Symbols the split Darwin overlay libraries (libswift_errno/_stdio/_signal, installed on
@@ -620,6 +620,10 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
             if ent['weak']:
                 macho.set_import_strong(data, ent)   # undo a demotion by an earlier run
             continue
+        if ent['name'] in forced and ent['name'] in exports:     # also a weak one: iOS 16 has a type called Tab too (Coursera)
+            macho.set_import_ordinal(data, ent, compat_ord)
+            hits[ent['leaf'] + '-forced'] += 1
+            continue
         if ent['weak']:
             # A weak system import that iOS 16 lacks. Prefer the host's Swift overlay on iOS 15.6,
             # otherwise bind it to the compat library and keep it weak so an older compat library
@@ -658,10 +662,6 @@ def rewrite_macho(src, dst, catalog, missing, exports, forced, compat_path,
             else:
                 macho.set_import_weak(data, ent)
             rehomed.append(name)
-            continue
-        if name in forced and name in exports:
-            macho.set_import_ordinal(data, ent, compat_ord)
-            hits[leaf + '-forced'] += 1
             continue
         in_overlay = leaf in overlay_symbols and name in overlay_symbols[leaf]
         lib_path = ord_libs[ent['libord'] - 1]

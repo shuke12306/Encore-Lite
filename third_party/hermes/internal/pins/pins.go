@@ -7,7 +7,11 @@ package pins
 const (
 	// Restore images and manifest schema.
 	MobileRestoreURL = "https://updates.cdn-apple.com/2025FallFCS/fullrestores/082-66096/707970EC-E476-4C19-9588-0865276218F0/iPhone10,3,iPhone10,6_16.7.12_20H364_Restore.ipsw"
-	MacOSRestoreURL  = "https://updates.cdn-apple.com/2026FallFCS/59241290-5d51-4ca8-9df4-31624b9a4eac/UniversalMac_27.0.1_26A434_Restore.ipsw"
+	// Apple's other name for the same files, for networks where the first is refused. It has no TLS: what is taken from the image is
+	// compared with the digests below.
+	MobileRestoreMirrorURL = "http://updates-http.cdn-apple.com/2025FallFCS/fullrestores/082-66096/707970EC-E476-4C19-9588-0865276218F0/iPhone10,3,iPhone10,6_16.7.12_20H364_Restore.ipsw"
+	MobileRestoreBuild     = "20H364"
+	MacOSRestoreURL        = "https://updates.cdn-apple.com/2026FallFCS/59241290-5d51-4ca8-9df4-31624b9a4eac/UniversalMac_27.0.1_26A434_Restore.ipsw"
 
 	ManifestBuildManifest = "BuildManifest.plist"
 	ManifestOS            = "OS"

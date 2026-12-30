@@ -14,6 +14,11 @@ EXPORT uint64_t encoreSecurityConfig(void) { return 0; }
 extern NSString *const encoreScreenTime __asm__("_WKWebsiteDataTypeScreenTime");
 EXPORT NSString *const encoreScreenTime = @"WKWebsiteDataTypeScreenTime";
 
+// CALayer.preferredDynamicRange. An older layer does not know the property, but the app reads the name first.
+extern NSString *const encoreRangeAutomatic __asm__("_CADynamicRangeAutomatic"), *const encoreRangeStandard __asm__("_CADynamicRangeStandard"),
+                *const encoreRangeConstrained __asm__("_CADynamicRangeConstrainedHigh"), *const encoreRangeHigh __asm__("_CADynamicRangeHigh");
+EXPORT NSString *const encoreRangeAutomatic = @"automatic", *const encoreRangeStandard = @"standard", *const encoreRangeConstrained = @"constrainedHigh", *const encoreRangeHigh = @"high";
+
 // Glass is a blur here. UIKit makes the object, of a class of its own; what only glass can be told is kept with it.
 __attribute__((visibility("default"), objc_runtime_name("UIGlassEffect"))) @interface EncoreGlassEffect : UIBlurEffect
 @end

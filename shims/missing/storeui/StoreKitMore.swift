@@ -32,6 +32,11 @@ extension StoreKit.Transaction.OfferType { public static var winBack: StoreKit.T
 extension Message.Reason { public static var winBackOffer: Message.Reason { .init(rawValue: 3) } }
 #endif
 extension Product.PurchaseOption { public static func winBackOffer(_ offer: Product.SubscriptionOffer) -> Product.PurchaseOption { .quantity(1) } }
+extension Product.PurchaseOption {
+    // The SDK's own code for systems before iOS 18.4, which an app for iOS 26 does not bring any more.
+    @_silgen_name("$s8StoreKit7ProductV14PurchaseOptionV28introductoryOfferEligibility10compactJWSAESS_tFZ")
+    public static func encoreIntroductoryOfferEligibility(compactJWS: String) -> Product.PurchaseOption { .custom(key: "introOfferEligibilityParam", value: compactJWS) }
+}
 
 extension Product.SubscriptionInfo.Status {
     /// The status of every group the user has bought from.

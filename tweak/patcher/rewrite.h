@@ -48,6 +48,9 @@ struct RewriteSettings {
     std::string runtimeHooks;                                // the section this system's Swift reads replacements from; empty: leave it
     // Of the app at hand: what its own libraries pass on from the system, symbol by symbol (encore_parse_reexports): library, name, where from.
     mutable std::map<std::string, std::map<std::string, std::string>> passedOn;
+    // Of the app at hand too: it counts on iOS 26 for Span. Apps for older systems load that from a library of their own (encore_loads_span), which
+    // the App Store leaves out for a phone that reports iOS 26 or later.
+    mutable bool lacksSpan = false;
     bool preferHostProviders = false;                        // route moved symbols to this OS's overlays before Encore
 };
 
@@ -58,6 +61,9 @@ struct RewriteReport {
 };
 
 std::string encore_library_leaf(const std::string &path);
+// Whether a program, or its load commands alone, cannot start without the app's own copy of Swift's Span library, and that library's file name.
+extern const char *const kSpanLibrary;
+bool encore_loads_span(const Bytes &commands);
 bool encore_is_macho(const Bytes &data);
 bool encore_is_executable(const Bytes &data);
 bool encore_has_rpath(const Bytes &data, const std::string &rpath);

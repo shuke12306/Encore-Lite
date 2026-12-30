@@ -248,7 +248,10 @@ An Apple Watch app inside an app is left alone by both.
 
 iOS's own kernel cannot open the encryption of these apps. The package decrypts them on the phone without it: `encore-decrypt`
 ([encore-decrypt.go](../tweak/decrypt/encore-decrypt.go)) runs [hermes](../third_party/hermes), which carries out Apple's code for it in an emulator, with the account that is signed in
-to the App Store. hermes is not in the package: `encore-patch` fetches it from repo.px86.dev the first time an app needs it, and checks its SHA-256.
+to the App Store. hermes is not in the package: `encore-decrypt` fetches it from repo.px86.dev the first time an app needs it, and checks its SHA-256. A version of the package
+that wants another build replaces it, so a new build gets a new name on the server: packages that are out there accept only theirs.
+hermes itself takes three files from an iPhone's restore image, straight from Apple. Some networks refuse that server (issue 201, 403), so since 0.6.4 it asks Apple's
+other one too, `updates-http.cdn-apple.com`; the files are compared with known digests. The failure in the control app says what went wrong, not only "decryption failed (1)".
 For the first app it also sets the account up, which takes minutes (about eight on an A9) and is kept in `/var/root/Library/Application Support/hermes`. After that an app takes
 seconds. Nothing of the account leaves the phone, except to Apple.
 

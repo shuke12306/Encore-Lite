@@ -37,6 +37,9 @@ extension EntityProperty where Value.ValueType == AttributedString {
     public convenience init(encoreTitle title: LocalizedStringResource, customIndexingKey _: CSCustomAttributeKey) { self.init(title: title) }
 }
 extension EntityProperty where Value.ValueType == Bool {
+    // iOS 26: a property that is read from the entity by a key path. The macro's own code answers for the app; nothing older asks the property.
+    @_silgen_name("$s10AppIntents14EntityPropertyCAASb9ValueTypeRtzrlE10identifier5title6getterACyxGSSYt_10Foundation23LocalizedStringResourceVs7KeyPathCyqd__xGtcAA0aC0Rd__lufC")
+    public convenience init<Entity: AppEntity>(encoreIdentifier _: String, title: LocalizedStringResource, getter _: KeyPath<Entity, Value>) { self.init(title: title) }
     @_silgen_name("$s10AppIntents14EntityPropertyCAASb9ValueTypeRtzrlE11indexingKeyACyxGs07PartialH4PathCySo28CSSearchableItemAttributeSetCG_tcfC")
     public convenience init(indexingKey _: PartialKeyPath<CSSearchableItemAttributeSet>) { self.init(title: "") }
     @_silgen_name("$s10AppIntents14EntityPropertyCAASb9ValueTypeRtzrlE5title11indexingKeyACyxG10Foundation23LocalizedStringResourceV_s07PartialI4PathCySo28CSSearchableItemAttributeSetCGtcfC")
@@ -167,6 +170,9 @@ extension EntityProperty where Value.ValueType == Measurement<UnitVolume> {
     public convenience init(encoreTitle title: LocalizedStringResource, customIndexingKey _: CSCustomAttributeKey) { self.init(title: title) }
 }
 extension EntityProperty where Value.ValueType == String {
+    // iOS 26: a property that is read from the entity by a key path. The macro's own code answers for the app; nothing older asks the property.
+    @_silgen_name("$s10AppIntents14EntityPropertyCAASS9ValueTypeRtzrlE10identifier5title6getterACyxGSSYt_10Foundation23LocalizedStringResourceVs7KeyPathCyqd__xGtcAA0aC0Rd__lufC")
+    public convenience init<Entity: AppEntity>(encoreIdentifier _: String, title: LocalizedStringResource, getter _: KeyPath<Entity, Value>) { self.init(title: title) }
     @_silgen_name("$s10AppIntents14EntityPropertyCAASS9ValueTypeRtzrlE11indexingKeyACyxGs07PartialH4PathCySo28CSSearchableItemAttributeSetCG_tcfC")
     public convenience init(indexingKey _: PartialKeyPath<CSSearchableItemAttributeSet>) { self.init(title: "") }
     @_silgen_name("$s10AppIntents14EntityPropertyCAASS9ValueTypeRtzrlE5title11indexingKeyACyxG10Foundation23LocalizedStringResourceV_s07PartialI4PathCySo28CSSearchableItemAttributeSetCGtcfC")

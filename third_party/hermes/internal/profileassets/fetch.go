@@ -52,8 +52,31 @@ func Fetch(ctx context.Context) (Paths, error) {
 	if cached, err := Load(); err == nil {
 		return cached, nil
 	}
-	client := &http.Client{}
-	remote, err := httpfile.Open(ctx, client, pins.MobileRestoreURL, 8<<20)
+	return fetchFrom(ctx, &http.Client{}, []string{pins.MobileRestoreURL, pins.MobileRestoreMirrorURL}, fetchImage)
+}
+
+// fetchFrom tries every address twice and reports what each of them said.
+func fetchFrom(ctx context.Context, client *http.Client, urls []string, fetch func(context.Context, *http.Client, string) (Paths, error)) (Paths, error) {
+	var failures []error
+	for attempt := 0; attempt < 2; attempt++ {
+		for _, url := range urls {
+			paths, err := fetch(ctx, client, url)
+			if err == nil {
+				return paths, nil
+			}
+			if ctx.Err() != nil {
+				return Paths{}, ctx.Err()
+			}
+			if attempt == 0 {
+				failures = append(failures, err)
+			}
+		}
+	}
+	return Paths{}, errors.Join(failures...)
+}
+
+func fetchImage(ctx context.Context, client *http.Client, url string) (Paths, error) {
+	remote, err := httpfile.Open(ctx, client, url, 8<<20)
 	if err != nil {
 		return Paths{}, fmt.Errorf("open pinned restore image: %w", err)
 	}
@@ -64,6 +87,9 @@ func Fetch(ctx context.Context) (Paths, error) {
 	profile, err := readRestoreProfile(ctx, archive)
 	if err != nil {
 		return Paths{}, err
+	}
+	if profile.build != pins.MobileRestoreBuild {
+		return Paths{}, fmt.Errorf("restore image is of build %q", profile.build)
 	}
 	workspace, err := os.MkdirTemp("", "hermes-fairplay-assets-*")
 	if err != nil {

@@ -259,20 +259,58 @@ static int enc_has_pack_conformance(const char *name, size_t len) {
     return 0;
 }
 
+// The protocol as older compilers wrote it, by its name: `So9NSCopying`, or `6Module5Proto` for one of Swift's own. The runtime finds the Objective-C
+// protocol itself then, which enc_existential has to do for a synthetic descriptor, and that takes a function hook. It counts differently
+// for substitutions (`A`, and `0` for the words of an identifier), so only a name without any can have it. 0: not this one.
+static size_t enc_protocol_text(const char *protocol, char *out, size_t room) {
+    size_t length = strlen(protocol);
+    if (strncmp(protocol, "_Tt", 3)) {
+        for (size_t i = 0; i < length; i++) if ((unsigned char)protocol[i] >= 0x80) return 0;
+        int n = snprintf(out, room, "So%zu%s", length, protocol);
+        return n > 0 && (size_t)n < room ? (size_t)n : 0;
+    }
+    if (length < 6 || protocol[3] != 'P' || protocol[length - 1] != '_') return 0;
+    const char *at = protocol + 4, *end = protocol + length - 1;
+    for (int part = 0; part < 2; part++) {              // module, name
+        size_t n = 0; const char *digits = at;
+        while (at < end && *at >= '0' && *at <= '9' && n < 4096) n = n * 10 + (size_t)(*at++ - '0');
+        if (at == digits || *digits == '0' || !n || n > (size_t)(end - at)) return 0;
+        at += n;
+    }
+    size_t n = (size_t)(end - protocol) - 4;
+    if (at != end || n >= room) return 0;
+    memcpy(out, protocol + 4, n);
+    return n;
+}
+static int enc_has_substitution(const char *name, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (c >= 0x01 && c <= 0x17) i += 4;
+        else if (c >= 0x18 && c <= 0x1f) i += 8;
+        else if (c == 'A' || c == '0') return 1;
+    }
+    return 0;
+}
+static const void *(*enc_orig_existential)(size_t, const void *, size_t, const uintptr_t *);
+
 static int enc_has_missing_type_ref(const char *name, size_t len);
 static const char *enc_translate_locked(const char *name, size_t len, size_t *out_len) {
     size_t begin[ENC_PACKS], end[ENC_PACKS];
     unsigned packs = enc_has_pack_conformance(name, len) ? encore_pack_conformances(name, len, ENC_PACKS, begin, end) : 0;
     if (!packs && !enc_has_missing_type_ref(name, len) && !enc_has_objc_protocol_ref(name, len)) return NULL;
-    // Pass 1: output size. Missing types shrink to "yt"; every other reference keeps its length.
-    size_t need = packs * 6;
+    // Pass 1: output size. Missing types shrink to "yt"; every other reference keeps its length, or becomes a protocol's name.
+    size_t need = packs * 6; char text[512];
+    const int spelled = !enc_orig_existential && !packs && !enc_has_substitution(name, len);
     for (size_t i = 0; i < len;) {
         unsigned char c = (unsigned char)name[i];
         if (enc_ref_is_missing(name, i, len)) {
             if (i + 5 < len && name[i + 5] == 'y') return NULL;
             need += 2; i += 5;
-        } else if (c >= 0x01 && c <= 0x17) { need += 5; i += 5; }
-        else if (c >= 0x18 && c <= 0x1f) return NULL;  // not produced for iOS 16 targets
+        } else if (c >= 0x01 && c <= 0x17) {
+            const char *protocol = spelled && c == 0x0c ? enc_objc_protocol_name(name + i + 1) : NULL;
+            size_t written = protocol ? enc_protocol_text(protocol, text, sizeof text) : 0;
+            need += written > 5 ? written : 5; i += 5;
+        } else if (c >= 0x18 && c <= 0x1f) return NULL;  // not produced for iOS 16 targets
         else { need++; i++; }
     }
     char *out = enc_alloc_near(name, need + 1);
@@ -291,6 +329,8 @@ static const char *enc_translate_locked(const char *name, size_t len, size_t *ou
             const char *target;
             if (c == 0x0c) {                            // Swift 6 Objective-C protocol reference
                 const char *protocol = enc_objc_protocol_name(name + i + 1);
+                size_t written = protocol && spelled ? enc_protocol_text(protocol, text, sizeof text) : 0;
+                if (written) { memcpy(out + o, text, written); o += written; i += 5; continue; }
                 target = protocol ? enc_protocol_descriptor(protocol, name) : NULL;
                 if (!target) return NULL;
                 c = 0x01;
@@ -739,7 +779,6 @@ static enc_type_lookup enc_hook_type_by_name(size_t request, const char *name, s
 // The demangler hands a synthetic protocol descriptor (see enc_protocol_descriptor) to the existential type
 // constructor as a Swift protocol, which would give the value a witness table slot the compiler did not. Swap
 // it for the Objective-C protocol (ProtocolDescriptorRef with the low tag bit), which has none.
-static const void *(*enc_orig_existential)(size_t, const void *, size_t, const uintptr_t *);
 static const void *enc_existential(size_t constraint, const void *superclass, size_t count, const uintptr_t *protocols) {
     uintptr_t copy[count > 16 ? 1 : count + 1];
     if (count <= 16) {
@@ -772,7 +811,8 @@ static const void *enc_child_metadata(const void *type, intptr_t index, const ch
 // The same without a function hook: in an exported app on a phone without a jailbreak, or with tweak injection off. swift_getTypeByMangledName has a
 // place for a replacement, meant for programs that bring a newer version of it (stdlib/public/CompatibilityOverride). It asks the program
 // for one the first time and keeps the answer in a variable of its own. SwiftUI makes that first call before this library is loaded, so the variable
-// is set here. It is ordinary data, found by the instructions that read it: adrp and ldr, then cbz on what was loaded.
+// is set here. It is ordinary data, found by the instructions that read it: adrp and ldr, then cbz on what was loaded. The compiler may put
+// something else before the cbz: iOS 17.1 for the A12 and later has a load there.
 static enc_type_lookup enc_override_type_by_name(size_t request, const char *name, size_t len, const void *const *args, const void *substitution,
                                                  const void *witnesses, enc_fn_type_by_name original) {
     g_enc_orig_type_by_name = original;
@@ -784,8 +824,11 @@ static int enc_set_override(const uint32_t *code) {
     if (!code || !lookup || !dladdr(code, &own) || !own.dli_fbase) return 0;
     lookup("Si", 2, NULL, NULL);            // the first call, if there was none: it would overwrite what is set here
     for (int i = 0; i < 48; i++) {
-        const uint32_t adrp = code[i], ldr = code[i + 1], cbz = code[i + 2], base = adrp & 31, value = ldr & 31;
-        if ((adrp & 0x9f000000) != 0x90000000 || (ldr & 0xffc00000) != 0xf9400000 || (ldr >> 5 & 31) != base || (cbz & 0xff00001f) != (0xb4000000 | value)) continue;
+        const uint32_t adrp = code[i], ldr = code[i + 1], base = adrp & 31, value = ldr & 31;
+        if ((adrp & 0x9f000000) != 0x90000000 || (ldr & 0xffc00000) != 0xf9400000 || (ldr >> 5 & 31) != base) continue;
+        int next = i + 2;                   // past other loads, which leave this value alone
+        while (next < i + 5 && (code[next] & 0xffc00000) == 0xf9400000 && (code[next] & 31) != value) next++;
+        if ((code[next] & 0xff00001f) != (0xb4000000 | value)) continue;
         int64_t pages = (int64_t)((uint64_t)(adrp >> 5 & 0x7ffff) << 2 | (adrp >> 29 & 3)) << 43 >> 43;
         void **slot = (void **)(((uintptr_t)(code + i) & ~(uintptr_t)4095) + (uintptr_t)(pages * 4096) + (ldr >> 10 & 0xfff) * 8);
         int ours = 0;

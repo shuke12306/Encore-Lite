@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -58,7 +59,8 @@ func main() {
 	fmt.Println("encore-decrypt: decrypting with hermes")
 	cmd := exec.Command(hermes, "-o", decIPA, tmpIPA)
 	cmd.Env = os.Environ() // HERMES_TOKEN / HERMES_DSID / HERMES_STOREFRONT set by encore-patch
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	var said tail
+	cmd.Stdout, cmd.Stderr = os.Stdout, io.MultiWriter(os.Stderr, &said)
 	if err := cmd.Start(); err != nil {
 		fatal("hermes: %v", err)
 	}
@@ -67,6 +69,9 @@ func main() {
 		fmt.Println("encore-decrypt: could not raise the memory limit:", syscall.Errno(e))
 	}
 	if err := cmd.Wait(); err != nil {
+		if text := said.lastError(); text != "" {
+			fatal("%s", text)
+		}
 		fatal("hermes decrypt: %v", err)
 	}
 	fmt.Println("encore-decrypt: extracting decrypted app")
@@ -185,49 +190,136 @@ func ensureHermes() (string, error) {
 	if bin == "" {
 		return "", fmt.Errorf("HERMES_BIN is not set")
 	}
-	if info, err := os.Stat(bin); err == nil && info.Size() > 0 {
+	want := os.Getenv("HERMES_SHA256")
+	have, err := digestOf(bin)
+	if err == nil && (want == "" || strings.EqualFold(want, have)) {
 		return bin, nil
 	}
+	// An older hermes is there: it is better than none if the new one cannot be had.
+	older := err == nil
+	for attempt := 0; ; attempt++ {
+		if err = download(bin, want); err == nil {
+			return bin, nil
+		}
+		if attempt == 2 {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
+	}
+	if older {
+		fmt.Println("encore-decrypt: keeping the older hermes:", err)
+		return bin, nil
+	}
+	return "", err
+}
+
+func digestOf(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hasher := sha256.New()
+	if n, err := io.Copy(hasher, file); err != nil || n == 0 {
+		return "", fmt.Errorf("%s cannot be read", path)
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func download(bin, want string) error {
 	url := os.Getenv("HERMES_URL")
 	if url == "" {
-		return "", fmt.Errorf("hermes is not installed and HERMES_URL is not set")
+		return fmt.Errorf("hermes is not installed and HERMES_URL is not set")
 	}
 	fmt.Println("encore-decrypt: downloading hermes from", url)
 	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-		return "", err
+		return err
 	}
 	client := &http.Client{Timeout: 10 * time.Minute}
 	resp, err := client.Get(url)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download hermes: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("download hermes: HTTP %d", resp.StatusCode)
 	}
 	tmp := bin + ".part"
 	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
 	if err != nil {
-		return "", err
+		return err
 	}
 	hasher := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(out, hasher), resp.Body); err != nil {
 		out.Close()
 		os.Remove(tmp)
-		return "", err
+		return err
 	}
 	out.Close()
-	if want := os.Getenv("HERMES_SHA256"); want != "" && !strings.EqualFold(want, hex.EncodeToString(hasher.Sum(nil))) {
+	if want != "" && !strings.EqualFold(want, hex.EncodeToString(hasher.Sum(nil))) {
 		os.Remove(tmp)
-		return "", fmt.Errorf("hermes download failed checksum")
+		return fmt.Errorf("hermes download failed checksum")
 	}
 	if err := os.Rename(tmp, bin); err != nil {
-		return "", err
+		return err
 	}
-	return bin, nil
+	return nil
+}
+
+// tail keeps the end of what hermes says on stderr.
+type tail struct{ text []byte }
+
+func (t *tail) Write(data []byte) (int, error) {
+	t.text = append(t.text, data...)
+	if len(t.text) > 8<<10 {
+		t.text = t.text[len(t.text)-8<<10:]
+	}
+	return len(data), nil
+}
+
+func (t *tail) lastError() string {
+	if at := strings.LastIndex(string(t.text), "error: "); at >= 0 {
+		return strings.TrimSpace(string(t.text[at+len("error: "):]))
+	}
+	return ""
+}
+
+var queries = regexp.MustCompile(`\?[^\s"]*`)
+
+// reason says in a few words what went wrong, for the control app. Addresses lose what follows "?", which can be about the account.
+func reason(text string) string {
+	text = strings.Join(strings.Fields(queries.ReplaceAllString(text, "")), " ")
+	has := func(parts ...string) bool {
+		for _, part := range parts {
+			if strings.Contains(text, part) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("does not own this IPA"):
+		return "the app was downloaded with another Apple ID"
+	case has("machine authorization was rejected"):
+		return "Apple did not authorize this device for the Apple ID"
+	case has("restore image", "remote image") && has("403", "404", "451"):
+		return "this network refuses Apple's download server; try another one, or turn the VPN off or on"
+	case has("no such host", "connection refused", "connection reset", "timeout", "network is unreachable", "no route to host", "Client.Timeout", "EOF"):
+		return "a download did not finish; check the connection and try again"
+	case has("no space left"):
+		return "not enough free space"
+	case has("signal: killed"):
+		return "iOS stopped it, probably because memory was short"
+	}
+	if runes := []rune(text); len(runes) > 160 {
+		text = string(runes[:160]) + "…"
+	}
+	return text
 }
 
 func fatal(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "encore-decrypt: "+format+"\n", args...)
+	text := fmt.Sprintf(format, args...)
+	fmt.Fprintln(os.Stderr, "encore-decrypt: "+queries.ReplaceAllString(text, ""))
+	fmt.Println("encore-decrypt: reason: " + reason(text)) // encore-patch reads this line
 	os.Exit(1)
 }

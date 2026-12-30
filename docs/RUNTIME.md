@@ -631,3 +631,24 @@ Found for 0.4.13:
 What is missing or different: `Section(isExpanded:)` is always open, SwiftData has no iCloud sync or history,
 `SubscriptionStoreView(groupID:)` shows only plans the app has asked for or the person has bought, zoom transitions and the glass of iOS 26 do nothing, text renderers draw plain text, the
 photo picker is always a sheet, map features cannot be selected, and plots of a function do not exist.
+
+Found for 0.6.4:
+
+- `Font.scaled(by:)` (iOS 26) had a stand-in that returned zero. A `Font` is one reference, so that was a font with nothing in it, and SwiftUI ended
+  comparing it with another (`FontKey`, address 0 below `AGGraphGetValue`): Hermes Agent, two seconds after it opened. It is a real font now, of the size
+  it has at that moment, in `tweak/ios17/compat/Text26.swift`, with `Font.resolve(in:)`, `View.lineHeight`, a `TextField` with a
+  `LocalizedStringResource` and the `TextEditor` for an `AttributedString`. iOS 15, 16 and 17 build the same file; `scripts/test_text26.sh` runs it on a Mac.
+- `OutputSpan`, the collections of `enumerated()`, `EntityProperty(identifier:title:getter:)`, `introductoryOfferEligibility(compactJWS:)` and
+  `CADynamicRangeHigh` were missing too. Nothing had come as far as to need them.
+
+Found for 0.6.5:
+
+- **The App Store leaves out Swift's Span library.** An app for older systems brings `libswiftCompatibilitySpan.dylib`, and the App Store thins that away for a
+  phone that reports iOS 26 or later, which ours do since 0.6.0. The app then ends in dyld ("Library not loaded: @rpath/libswiftCompatibilitySpan.dylib":
+  Gemini, Grok, ChatGPT and its widgets, Ferry in issue 199). When the app does not have the file, the patcher sends those imports to `EncoreApps16`, which
+  has the whole family (`shims/missing/runtime/Span26.swift`), and makes the load weak. An app that iOS could open otherwise is patched for this as well.
+- **Names in `forced.txt` count for weak imports too.** An app that links all of SwiftUI weakly got iOS 16's own private type called `Tab`, with our
+  functions for it: the content of a tab was looked for at the wrong address (Coursera, `swift_retain` below `Tab._identifiedView`).
+- **Names of Objective-C protocols without a function hook.** `tests/mobile/ProtocolPaths.swift` with `/private/var/tmp/encore-no-hooks`: `any SomeProtocol` was
+  16 bytes long, one word too many, because the runtime took our description for one of a Swift protocol. Such a protocol is written by its name now, as
+  older compilers did, unless the name has substitutions, which would count differently then.

@@ -36,6 +36,12 @@ place — the patches below are already applied to the vendored source.
    one selector drop the real binary when the first (unencrypted) one is seen.
 4. **Allow iOS** — `internal/macosfairplay/fairplay/files.go`: `checkPlatform` now
    permits `GOOS=ios` (the gate was conservative; the file I/O is plain).
+5. **A second address for the restore image** — `internal/pins/pins.go`, `internal/profileassets/fetch.go`:
+   some networks refuse `updates.cdn-apple.com` (403, issue 201), so `updates-http.cdn-apple.com` is asked too,
+   each twice. That one has no TLS; the files are compared with the pinned digests and the image with its build.
+
+A new build gets a new name on the server (`hermes-arm64-2` since 0.6.4), and `kHermesURL` and `kHermesSHA256` in
+`tweak/patcher/main.mm` change with it: packages that are out there accept only the build they name.
 
 ## Unicorn (the emulator) — `ENCORE_unicorn-wx.patch`
 

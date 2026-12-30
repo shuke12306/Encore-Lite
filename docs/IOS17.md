@@ -58,6 +58,10 @@ the memory limit, Buffer's widget ends in SwiftUI, and features that need a whol
   `__swift60_hooks` or later. iOS 17's runtime reads `__swift59_hooks`, so the patcher gives the section that name (Claude).
 - **Names with a pack of conformances are rewritten.** iOS 17's Swift cannot read `HX` in a mangled type name.
   [PackNames17.cpp](../tweak/ios17/compat/PackNames17.cpp) finds where the list starts, and `compat.c` writes it the older way.
+- **Names are read without a hook too.** RootHide does not load ElleKit into apps by itself. `enc_set_override` in `compat.c` then puts our reader into a place
+  Swift has for that, but in iOS 17.1 for the A12 and later the instructions it looks for have another one between them, and it gave up: Duolingo ended in
+  `swift_getKeyPath` (iPhone 15 Pro, 17.1.1). And iOS 17 has `swift_getTypeByMangledNameInContext2`, which iOS 16 lacks, so apps got the system's, which cannot
+  read the newer names: Muse's widget. Both are in the list of what is replaced.
 - **Files arrive late.** launchd only tells of new folders, not of what lands in one later, so the patcher waits for an app that is still arriving, up to
   15 minutes. One whose Info.plist asks for a newer iOS than its program does is listed too, as one that needs no patch.
 - **An update starts from the App Store's files.** A patched app no longer says which names nothing had. The next version of the library may have them.

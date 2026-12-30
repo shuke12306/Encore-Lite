@@ -283,3 +283,110 @@ index 121fbc8..18aa583 100644
  	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
  	if err != nil {
  		clear(payload)
+diff --git a/internal/pins/pins.go b/internal/pins/pins.go
+index 6cfd51f..cd90b35 100644
+--- a/internal/pins/pins.go
++++ b/internal/pins/pins.go
+@@ -7,7 +7,11 @@ package pins
+ const (
+ 	// Restore images and manifest schema.
+ 	MobileRestoreURL = "https://updates.cdn-apple.com/2025FallFCS/fullrestores/082-66096/707970EC-E476-4C19-9588-0865276218F0/iPhone10,3,iPhone10,6_16.7.12_20H364_Restore.ipsw"
+-	MacOSRestoreURL  = "https://updates.cdn-apple.com/2026FallFCS/59241290-5d51-4ca8-9df4-31624b9a4eac/UniversalMac_27.0.1_26A434_Restore.ipsw"
++	// Apple's other name for the same files, for networks where the first is refused. It has no TLS: what is taken from the image is
++	// compared with the digests below.
++	MobileRestoreMirrorURL = "http://updates-http.cdn-apple.com/2025FallFCS/fullrestores/082-66096/707970EC-E476-4C19-9588-0865276218F0/iPhone10,3,iPhone10,6_16.7.12_20H364_Restore.ipsw"
++	MobileRestoreBuild     = "20H364"
++	MacOSRestoreURL        = "https://updates.cdn-apple.com/2026FallFCS/59241290-5d51-4ca8-9df4-31624b9a4eac/UniversalMac_27.0.1_26A434_Restore.ipsw"
+ 
+ 	ManifestBuildManifest = "BuildManifest.plist"
+ 	ManifestOS            = "OS"
+diff --git a/internal/profileassets/fetch.go b/internal/profileassets/fetch.go
+index faab5b8..097ac2b 100644
+--- a/internal/profileassets/fetch.go
++++ b/internal/profileassets/fetch.go
+@@ -52,8 +52,31 @@ func Fetch(ctx context.Context) (Paths, error) {
+ 	if cached, err := Load(); err == nil {
+ 		return cached, nil
+ 	}
+-	client := &http.Client{}
+-	remote, err := httpfile.Open(ctx, client, pins.MobileRestoreURL, 8<<20)
++	return fetchFrom(ctx, &http.Client{}, []string{pins.MobileRestoreURL, pins.MobileRestoreMirrorURL}, fetchImage)
++}
++
++// fetchFrom tries every address twice and reports what each of them said.
++func fetchFrom(ctx context.Context, client *http.Client, urls []string, fetch func(context.Context, *http.Client, string) (Paths, error)) (Paths, error) {
++	var failures []error
++	for attempt := 0; attempt < 2; attempt++ {
++		for _, url := range urls {
++			paths, err := fetch(ctx, client, url)
++			if err == nil {
++				return paths, nil
++			}
++			if ctx.Err() != nil {
++				return Paths{}, ctx.Err()
++			}
++			if attempt == 0 {
++				failures = append(failures, err)
++			}
++		}
++	}
++	return Paths{}, errors.Join(failures...)
++}
++
++func fetchImage(ctx context.Context, client *http.Client, url string) (Paths, error) {
++	remote, err := httpfile.Open(ctx, client, url, 8<<20)
+ 	if err != nil {
+ 		return Paths{}, fmt.Errorf("open pinned restore image: %w", err)
+ 	}
+@@ -65,6 +88,9 @@ func Fetch(ctx context.Context) (Paths, error) {
+ 	if err != nil {
+ 		return Paths{}, err
+ 	}
++	if profile.build != pins.MobileRestoreBuild {
++		return Paths{}, fmt.Errorf("restore image is of build %q", profile.build)
++	}
+ 	workspace, err := os.MkdirTemp("", "hermes-fairplay-assets-*")
+ 	if err != nil {
+ 		return Paths{}, fmt.Errorf("create FairPlay asset workspace: %w", err)
+diff --git a/internal/profileassets/mirror_test.go b/internal/profileassets/mirror_test.go
+new file mode 100644
+index 0000000..ad9d1fb
+--- /dev/null
++++ b/internal/profileassets/mirror_test.go
+@@ -0,0 +1,36 @@
++package profileassets
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"github.com/majd/hermes/internal/httpfile"
++)
++
++// A network that refuses Apple's first host still gets the image from the second.
++func TestFetchFallsBackToTheOtherHost(t *testing.T) {
++	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
++	defer refuses.Close()
++	serves := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		w.Header().Set("Content-Range", "bytes 0-0/100")
++		w.WriteHeader(http.StatusPartialContent)
++	}))
++	defer serves.Close()
++	open := func(ctx context.Context, client *http.Client, url string) (Paths, error) {
++		file, err := httpfile.Open(ctx, client, url, 0)
++		if err != nil {
++			return Paths{}, err
++		}
++		return Paths{Build: url, Version: string(rune(file.Size()))}, nil
++	}
++	paths, err := fetchFrom(context.Background(), http.DefaultClient, []string{refuses.URL, serves.URL}, open)
++	if err != nil || paths.Build != serves.URL {
++		t.Fatalf("got %+v, %v", paths, err)
++	}
++	if _, err = fetchFrom(context.Background(), http.DefaultClient, []string{refuses.URL}, open); err == nil || !strings.Contains(err.Error(), "403") {
++		t.Fatalf("got %v", err)
++	}
++}
