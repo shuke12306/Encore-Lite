@@ -29,6 +29,38 @@ workflows:
       - build/mobile/SHA256SUMS
       - build/mobile/SwiftUI-checks.txt
 
+  ios16-chat-perf:
+    name: B with bounded chat rendering diagnostics (iOS 16)
+    instance_type: mac_mini_m2
+    max_build_duration: 17
+    environment:
+      xcode: "27.3"
+    scripts:
+      - name: Prepare pinned sources and check the meter
+        script: |
+          set -eo pipefail
+          test "$CM_BRANCH" = "integration/ios16-181-161"
+          bash diagnostics/ag-performance/pair.sh prepare
+          xcrun clang -std=c11 -Wall -Wextra -Werror diagnostics/chat-performance/check.c -o build/check-chat
+          build/check-chat
+          git -C build/pair-src apply "$PWD/diagnostics/ag-performance/scroll.patch"
+          python3 diagnostics/chat-performance/instrument.py build/pair-src
+      - name: Prepare iOS 16 declarations
+        script: bash diagnostics/ag-performance/pair.sh baseline
+      - name: Build B and verify the diagnostic library
+        script: |
+          set -eo pipefail
+          cd build/pair-src
+          bash scripts/ci_ios16.sh build
+          grep -aFq 'encore-chat-v3-' build/mobile/EncoreApps16.dylib
+          grep -aFq 'com.openai.chat' build/mobile/EncoreApps16.dylib
+          if grep -E 'encoreCP(Count|Begin|End)|EncoreChatMeterV3' build/ci-ios16/exports; then exit 1; fi
+          bash scripts/ci_ios16.sh test | tee build/mobile/Clients.txt
+          cp build/mobile/{EncoreApps16.dylib,SHA256SUMS,Clients.txt} ../pair-out/
+          git hash-object shims/missing/swiftui/Scrolling.swift > ../pair-out/B.source
+    artifacts:
+      - build/pair-out/*
+
   ios16-scroll-pair:
     name: Compare iOS 16 scroll delivery against upstream 0.6.9
     instance_type: mac_mini_m2

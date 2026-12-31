@@ -1,0 +1,82 @@
+"""Apply numeric counters to a disposable checkout of the pinned 0.6.9 B build."""
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+root = Path(sys.argv[1]).resolve()
+src = Path(__file__).resolve().parent
+assert (root / 'shims').is_dir()
+assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip() == '83d7190e1152741409eb5e281f63abceb79ee239'
+def change(name, edits, prefix=''):
+    path = root / 'shims' / name
+    text = path.read_text()
+    for old, new in edits:
+        if text.count(old) != 1:
+            raise ValueError((name, old, text.count(old)))
+        text = text.replace(old, new)
+    path.write_bytes((prefix + text).encode())
+
+scroll = (root / 'shims/missing/swiftui/Scrolling.swift').read_bytes()
+assert hashlib.sha1(b'blob ' + str(len(scroll)).encode() + b'\0' + scroll).hexdigest() == '562f2268b3dfa9beef8d24f9bb4903e0cb34660f'
+for name in ('Stats.h', 'ChatMeter.m'):
+    shutil.copyfile(src / name, root / 'shims/mobile' / name)
+slots = re.findall(r'M\((\w+)\)', (src / 'Stats.h').read_text())
+assert len(set(slots)) == len(slots) == 20
+prefix = '''
+@_silgen_name("encoreCPCount") private func cpMark(_ i: UInt32)
+@_silgen_name("encoreCPBegin") private func cpStart() -> UInt64
+@_silgen_name("encoreCPEnd") private func cpEnd(_ i: UInt32, _ start: UInt64)
+private enum CP: UInt32 {
+    case ''' + ', '.join(slots) + '''
+    func count() { cpMark(rawValue) }
+    func elapsed(_ start: UInt64) { cpEnd(rawValue, start) }
+}
+'''
+def before(key, line):
+    return line, line[:len(line)-len(line.lstrip())] + 'CP.' + key + '.count()\n' + line
+
+change('observation/ObservationRegistrar.swift', [
+    before('writes', '    let views = extent.readers.withCriticalRegion { $0.removeValue(forKey: keyPath) }'),
+    before('scheduled', '  let enqueue = pendingViews.withCriticalRegion { pending in'),
+    before('batches', '      let ticket = RefreshTicket()'),
+    before('retries', '      refreshBatch(stale, ticket: ticket, delays: Array(delays.dropFirst()))'),
+    ('  for view in Set(batch.map(\\.view)) { refreshReader(view) }',
+     '''  let cpTime = cpStart()
+  for view in Set(batch.map(\\.view)) { CP.readers.count(); refreshReader(view) }
+  CP.readerUs.elapsed(cpTime)'''),
+    ('contains(where: isShown) { windowChange() }', 'contains(where: isShown) { CP.fallbacks.count(); windowChange() }')
+], prefix)
+change('subviews/MobileWindow.swift', [
+    ('public func encoreWindowChange() {', 'public func encoreWindowChange() {\n    CP.windowRequests.count()'),
+    ('        generation &+= 1', '''        CP.windowBuilds.count()
+        let cpTime = cpStart()
+        defer { CP.windowUs.elapsed(cpTime) }
+        generation &+= 1''')
+], prefix)
+change('subviews/ScrollTargets.swift', [
+    ('    func front(_ anchor: UnitPoint?) -> AnyHashable? {',
+     '''    func front(_ anchor: UnitPoint?) -> AnyHashable? {
+        CP.targetSearches.count()
+        let cpTime = cpStart()
+        defer { CP.targetUs.elapsed(cpTime) }'''),
+    ('        if isEnabled, let targets, let stack = content as? any TargetStack',
+     '        let _ = CP.targetBodies.count()\n        if isEnabled, let targets, let stack = content as? any TargetStack')
+], prefix)
+change('mobile/HostingLayout.m', [
+    ('                if (state->total >= frameLimit) {', '                if (state->total >= frameLimit) {\n                    encoreCPCount(cp_deferred);'),
+    ('                if (state->passes >= stableLimit) {', '                if (state->passes >= stableLimit) {\n                    encoreCPCount(cp_deferred);'),
+    ('        original(view, selector);\n    });', '''        bool measure = isLayout && state && state->wrapper == cls;
+        uint64_t t = measure ? encoreCPBegin() : 0;
+        original(view, selector);
+        if (t) { encoreCPEnd(cp_layoutUs, t); encoreCPCount(cp_rootLayouts); }
+    });''')
+], '#include "Stats.h"\n')
+change('mobile/HostingNudge.m', [
+    ('            nudge(&now);', '''            uint64_t t = encoreCPBegin();
+            nudge(&now);
+            if (t) { encoreCPEnd(cp_nudgeUs, t); encoreCPCount(cp_nudges); }''')
+], '#include "Stats.h"\n')
+print("Applied counters to pinned B. No changes to scroll delivery.")
