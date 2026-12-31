@@ -256,7 +256,12 @@ def compile_objects(work, modern=False, ios15=False):
                            'GestureRepresentable', 'SpatialEvents']
         if ios15:
             swiftui_sources += ['../../older15/missing/' + n for n in ('Ios16', 'Ios15ToolbarBridge', 'Ios15OverlayPreference', 'Ios15GeometryAction', 'Ios15Presentation')]
-        sw('EncoreSwiftUIMissing', ['swiftui/%s.swift' % n for n in swiftui_sources], 'swiftui.o', 'SwiftUI')
+        scrolling_sources = ['swiftui/%s.swift' % n for n in swiftui_sources]
+        probe_flags = []
+        if not ios15 and os.environ.get('ENCORE_AG_PERF') == '1':
+            scrolling_sources.append(ROOT / 'diagnostics/ag-performance/Probe.swift')
+            probe_flags = ['-D', 'ENCORE_AG_PERF']
+        sw('EncoreSwiftUIMissing', scrolling_sources, 'swiftui.o', 'SwiftUI', extra=probe_flags)
         if ios15:
             # What SwiftUI itself got with iOS 16, in a module of its own: layouts, navigation, sheets, text.
             older15 = ROOT / 'shims/older15/swiftui'

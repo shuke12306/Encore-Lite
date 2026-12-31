@@ -64,6 +64,7 @@ import UIKit
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pending = false
+            if let scroll = self.scroll { rememberTargetDrag(scroll) }
             #if ENCORE_AG_PERF
             AGMetric.targetRuns.count()
             if let scroll = self.scroll { measureScroll(scroll, target: true) }

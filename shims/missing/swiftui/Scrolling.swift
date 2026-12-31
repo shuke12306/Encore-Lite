@@ -226,6 +226,9 @@ private final class EncorePositionView: UIView {
             case .trailing: offset.x = rtl ? low.x : high.x
             }
         }
+        #if ENCORE_AG_PERF
+        AGMetric.explicitOffsets.count()
+        #endif
         scroll.setContentOffset(offset, animated: animated && !first)
     }
 }
@@ -272,11 +275,59 @@ public func encoreCustomTarget(_ behavior: Any, _ proposed: CGRect, _ original: 
     return target.rect
 }
 
+#if ENCORE_IOS15
+private let settlePosition = false
+#else
+@_silgen_name("encoreWindowFallbackOnly") private func preferTargetedUpdates() -> UInt32
+private let settlePosition = preferTargetedUpdates() != 0
+#endif
+
+// Writing every passing ID to the binding makes Antigravity reconstruct
+// the transcript while the finger is moving. Keep only the final user
+// position. Geometry and visibility callbacks still drive pagination.
+@available(iOS 17.0, *)
+@MainActor private final class SettledPosition {
+    private var pending: (AnyHashable, ScrollPosition, Binding<ScrollPosition>)?
+    private var deadline = DispatchTime.now()
+    private var armed = false
+
+    func record(_ id: AnyHashable, _ current: ScrollPosition, _ source: Binding<ScrollPosition>) {
+        if current.identifier.map({ AnyHashable($0) }) == id {
+            pending = nil
+            return
+        }
+        pending = (id, current, source)
+        deadline = .now() + .milliseconds(140)
+        if !armed { arm() }
+    }
+
+    private func arm() {
+        armed = true
+        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self else { return }
+            self.armed = false
+            guard let (id, before, source) = self.pending else { return }
+            if DispatchTime.now() < self.deadline { self.arm(); return }
+            self.pending = nil
+            // A newer programmatic scroll wins over a deferred user report.
+            let current = source.wrappedValue
+            guard current == before, current.xValue == before.xValue, current.yValue == before.yValue,
+                  current.idType == before.idType else { return }
+            #if ENCORE_AG_PERF
+            AGMetric.bindingChanges.count()
+            #endif
+            source.wrappedValue.followed(id)
+        }
+    }
+    func cancel() { pending = nil }
+}
+
 @available(iOS 17.0, *)
 private struct EncorePositionModifier: ViewModifier {
     let source: Binding<ScrollPosition>     // a property, so that SwiftUI sees the app change it
     let anchor: UnitPoint?
     private var position: ScrollPosition { source.wrappedValue }
+    private let delivery = State(initialValue: settlePosition ? SettledPosition() : nil)
     init(source: Binding<ScrollPosition>, anchor: UnitPoint?) {
         self.source = source
         self.anchor = anchor
@@ -286,17 +337,30 @@ private struct EncorePositionModifier: ViewModifier {
             follow(AnyView(content.background(EncorePositionProbe(position: position))))
                 .onAppear { go(proxy) }
                 .onChange(of: position) { _ in go(proxy) }
+                .onDisappear { delivery.wrappedValue?.cancel() }
         }
     }
     private func follow(_ content: AnyView) -> AnyView {
         guard let type = position.idType, type != Never.self else { return content }
+        let delivery = delivery.wrappedValue
         return followTargets(content, type, anchor) { id, byUser in
-            if byUser, position.identifier.map({ AnyHashable($0) }) != id { source.wrappedValue.followed(id) }
+            guard byUser else { return }
+            if let delivery {
+                #if ENCORE_AG_PERF
+                if position.identifier.map({ AnyHashable($0) }) != id { AGMetric.pendingReports.count() }
+                #endif
+                delivery.record(id, position, source)
+            } else if position.identifier.map({ AnyHashable($0) }) != id {
+                source.wrappedValue.followed(id)
+            }
         }
     }
     private func go(_ proxy: ScrollViewProxy) {
         guard let id = position.identifier, !position.byUser else { return }
         func open<ID: Hashable>(_ id: ID) { proxy.scrollTo(id, anchor: position.idAnchor ?? anchor) }
+        #if ENCORE_AG_PERF
+        AGMetric.explicitIDs.count()
+        #endif
         open(id)
     }
 }

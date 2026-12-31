@@ -17,7 +17,7 @@ enum AGMetric: UInt32 {
     case nudgeRuns, nudgeUs, markerMakes, markerUpdates, markerJoins, markerLeaves, markerLayouts, identities, identityUs
     case targetRuns, targetNotifyUs, bindingChanges, reports, scrollTos, anchorMoves, geometryCalls, geometryChanges, geometryUs
     case visibilityRuns, visibilityActions, visibilityUs, attachments, attachUs, scrollMaxUs
-    case motionUp, motionDown, nearTop, sizeUp, sizeDown, bigGrow, bigShrink, offsetJump, compensated, edgeGrow, extentChanges
+    case motionUp, motionDown, nearTop, sizeUp, sizeDown, bigGrow, bigShrink, offsetJump, compensated, edgeGrow, extentChanges, preventedResets, pendingReports, explicitOffsets, explicitIDs, anchorInitial, anchorBottom
     func count() { agMark(rawValue) }
     static func start() -> UInt64 { agStart() }
     func elapsed(_ start: UInt64) { agEnd(rawValue, start) }

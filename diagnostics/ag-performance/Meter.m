@@ -62,7 +62,7 @@ static void save(AGSample s, uint32_t run, uint32_t atMs, uint32_t spanMs, bool 
         [text appendString:@"\n"];
         if (++pending < 16 && !end) return;
         pending = 0;
-        NSString *leaf = @"encore-ag-scroll-v2.csv";
+        NSString *leaf = @"encore-ag-scroll-v2b.csv";
         NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
         [bytes writeToFile:[NSTemporaryDirectory() stringByAppendingPathComponent:leaf]
                    options:NSDataWritingAtomic error:nil];

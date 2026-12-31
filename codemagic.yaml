@@ -18,7 +18,7 @@ workflows:
           test "${ENCORE_AG_PERF:-0}" != 1
           bash scripts/ci_ios16.sh build
           grep -aFq 'com.google.Antigravity' build/mobile/EncoreApps16.dylib
-          if grep -aFq 'encore-ag-scroll-v2.csv' build/mobile/EncoreApps16.dylib; then exit 1; fi
+          if grep -aFq 'encore-ag-scroll-v2b.csv' build/mobile/EncoreApps16.dylib; then exit 1; fi
           if grep -F 'encoreWindowFallbackOnly' build/ci-ios16/exports; then exit 1; fi
       - name: Compile and check SwiftUI test clients without a device
         script: |
@@ -51,7 +51,7 @@ workflows:
         script: |
           set -eo pipefail
           bash scripts/ci_ios16.sh build
-          grep -aFq 'encore-ag-scroll-v2.csv' build/mobile/EncoreApps16.dylib
+          grep -aFq 'encore-ag-scroll-v2b.csv' build/mobile/EncoreApps16.dylib
           if grep -E 'encoreAG(Mark|Start|End|Scroll)|EncoreAG(FrameMeter|Extent)V2' build/ci-ios16/exports; then exit 1; fi
       - name: Check SwiftUI client linkage and rendering
         script: |

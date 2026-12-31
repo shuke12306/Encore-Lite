@@ -3,7 +3,15 @@ import SwiftUI
 
 // An anchor for one role wins over the one for all of them, whichever modifier comes first: a chat that keeps to its end
 // (.bottom) but starts at the top while it is short (.top for .alignment). The two find each other through the scroll view.
+#if ENCORE_MOBILE && !ENCORE_IOS15
+@_silgen_name("encoreWindowFallbackOnly") private func preferTargetedUpdates() -> UInt32
+private let rememberUserScroll = preferTargetedUpdates() != 0
+#else
+private let rememberUserScroll = false
+#endif
+
 private final class ScrollAnchorRoles {
+    var userScrolled = false
     private static let key = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     var claimed: [ScrollAnchorRole] = []
     var general: (() -> Void)?
@@ -12,6 +20,14 @@ private final class ScrollAnchorRoles {
         let roles = ScrollAnchorRoles()
         objc_setAssociatedObject(scroll, key, roles, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return roles
+    }
+}
+
+// A new anchor probe may arrive on an existing scroll view when older
+// messages are prepended. That is not a new initial layout.
+@MainActor func rememberTargetDrag(_ scroll: UIScrollView) {
+    if rememberUserScroll && (scroll.isDragging || scroll.isDecelerating) {
+        ScrollAnchorRoles.of(scroll).userScrolled = true
     }
 }
 
@@ -98,9 +114,18 @@ struct ScrollAnchorProbe: UIViewRepresentable {
             let target = CGPoint(
                 x: position(offset.x, x, start.x, range.width, old?.minX, old?.width, extra.x, prior.x),
                 y: position(offset.y, y, start.y, range.height, old?.minY, old?.height, extra.y, prior.y))
+            if old == nil && roles.userScrolled && y == 1 && range.height > scroll.bounds.height &&
+                target.y - offset.y > scroll.bounds.height * 0.5 {
+                #if ENCORE_AG_PERF
+                AGMetric.preventedResets.count()
+                #endif
+                return
+            }
             if scroll.contentOffset != target {
                 #if ENCORE_AG_PERF
                 AGMetric.anchorMoves.count()
+                if old == nil { AGMetric.anchorInitial.count() }
+                if y == 1 { AGMetric.anchorBottom.count() }
                 #endif
                 scroll.setContentOffset(target, animated: false)
             }

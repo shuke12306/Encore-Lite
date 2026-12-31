@@ -16,7 +16,7 @@
     X(nudgeRuns) X(nudgeUs) X(markerMakes) X(markerUpdates) X(markerJoins) X(markerLeaves) X(markerLayouts) X(identities) X(identityUs) \
     X(targetRuns) X(targetNotifyUs) X(bindingChanges) X(reports) X(scrollTos) X(anchorMoves) X(geometryCalls) X(geometryChanges) X(geometryUs) \
     X(visibilityRuns) X(visibilityActions) X(visibilityUs) X(attachments) X(attachUs) X(scrollMaxUs) \
-    X(motionUp) X(motionDown) X(nearTop) X(sizeUp) X(sizeDown) X(bigGrow) X(bigShrink) X(offsetJump) X(compensated) X(edgeGrow) X(extentChanges)
+    X(motionUp) X(motionDown) X(nearTop) X(sizeUp) X(sizeDown) X(bigGrow) X(bigShrink) X(offsetJump) X(compensated) X(edgeGrow) X(extentChanges) X(preventedResets) X(pendingReports) X(explicitOffsets) X(explicitIDs) X(anchorInitial) X(anchorBottom)
 #define AG_SLOT(x) AG_##x,
 enum { AG_METRICS(AG_SLOT) AG_count };
 #undef AG_SLOT
