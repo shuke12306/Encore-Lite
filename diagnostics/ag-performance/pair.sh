@@ -11,8 +11,10 @@ if [[ "$1" == prepare ]]; then
     git init -q build/pair-src
     git -C build/pair-src fetch -q --depth=1 --no-tags https://github.com/px86-dev/Encore-Lite.git "$rev"
     git -C build/pair-src checkout -q --detach FETCH_HEAD
-    # Use the host driver without the separate Google storage change's test.
-    sed '/bash scripts\/test_storage_grid.sh/d' scripts/ci_ios16.sh > build/pair-src/scripts/ci_ios16.sh
+    # Both builds use upstream's clients. The strong Section fixture and
+    # Google storage test only exist on the integration branch.
+    sed -e '/bash scripts\/test_storage_grid.sh/d' -e 's/strong-encore-section/hosting-layout/' \
+        scripts/ci_ios16.sh > build/pair-src/scripts/ci_ios16.sh
 fi
 cd build/pair-src
 test "$(git rev-parse HEAD)" = "$rev"
