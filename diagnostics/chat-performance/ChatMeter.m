@@ -41,7 +41,7 @@ static bool live;
 static uint64_t origin, boundary, previous, mainCPU, processCPU, nextScan, nextSample;
 static uint32_t heat, hottest, pressure, probeUs;
 static Histogram stats;
-static CADisplayLink *link;
+static CADisplayLink *chatDisplayLink;
 static __weak UIScrollView *list;
 static Geometry old;
 
@@ -150,8 +150,8 @@ static void finishBin(uint64_t now, unsigned end) {
     if (end) {
         live=false;
         atomic_store_explicit(&collecting,false,memory_order_relaxed);
-        [link invalidate];
-        link=nil;
+        [chatDisplayLink invalidate];
+        chatDisplayLink=nil;
         list=nil;
     }
     for (unsigned i=0; i<cp_count; i++)
@@ -194,7 +194,7 @@ __attribute__((visibility("hidden")))
 @end
 @implementation EncoreChatMeterV3
 - (void)tick:(CADisplayLink *)l {
-    if (!live || l != link) return;
+    if (!live || l != chatDisplayLink) return;
     uint64_t now=micros();
     double period=l.targetTimestamp-l.timestamp;
     tickStats(&stats,previous?sat(now-previous):0,period>0 && period<1?(uint32_t)(period*1000000+0.5):0);
@@ -220,8 +220,8 @@ static void beginRun(void) {
     live=true;
     if (heat>=NSProcessInfoThermalStateSerious) { finishBin(micros(),3); return; }
     atomic_store_explicit(&collecting,true,memory_order_relaxed);
-    link=[CADisplayLink displayLinkWithTarget:[EncoreChatMeterV3 new] selector:@selector(tick:)];
-    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    chatDisplayLink=[CADisplayLink displayLinkWithTarget:[EncoreChatMeterV3 new] selector:@selector(tick:)];
+    [chatDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     ping(run);
 }
 __attribute__((constructor))
