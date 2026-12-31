@@ -6,6 +6,14 @@
 #import <objc/runtime.h>
 #if ENCORE_AG_PERF
 #import "Measure.h"
+#else
+#import "WindowRefreshPolicy.h"
+
+// Read once by the mobile Observation module, outside its reader locks.
+__attribute__((visibility("hidden")))
+uint32_t encoreWindowFallbackOnly(void) {
+    return encoreUsesTargetedRefresh(NSBundle.mainBundle.bundleIdentifier.UTF8String);
+}
 #endif
 
 @interface EncoreHostPasses : NSObject {

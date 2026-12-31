@@ -41,6 +41,11 @@ private struct ReaderDependency: Hashable {
 
 #if ENCORE_AG_PERF
 @_silgen_name("encoreAGDeferred") private func agDeferred() -> UInt32
+#elseif ENCORE_IOS15
+private let fallbackOnly = false
+#else
+@_silgen_name("encoreWindowFallbackOnly") private func windowFallbackOnly() -> UInt32
+private let fallbackOnly = windowFallbackOnly() != 0
 #endif
 private let pendingViews = _ManagedCriticalState([ReaderChange: Set<UInt64>]())
 private func scheduleReaders(_ change: ReaderChange, _ readers: Set<UInt64>) {
@@ -71,8 +76,6 @@ private func scheduleReaders(_ change: ReaderChange, _ readers: Set<UInt64>) {
       guard !batch.isEmpty else { return }
       #if ENCORE_AG_PERF
       AGMetric.batches.count()
-      #endif
-      #if ENCORE_AG_PERF
       let ticket = RefreshTicket(trial)
       #else
       let ticket = RefreshTicket()
@@ -129,12 +132,19 @@ private func refreshBatch(_ batch: Set<ReaderDependency>, ticket: RefreshTicket,
     if !stale.isEmpty {
       #if ENCORE_AG_PERF
       AGMetric.retried.count()
-      // 521a9bf: only the first retry may escalate to the entire window.
-      if ticket.trial && delays.count == 3 {
+      let shouldEscalate = ticket.trial
+      #else
+      let shouldEscalate = fallbackOnly
+      #endif
+      // Frequent writes during a pull-to-refresh otherwise rebuild the root
+      // throughout the animation. Escalate only when a reader has not
+      // acknowledged the first targeted invalidation after 100 ms.
+      if shouldEscalate && delays.count == 3 {
+        #if ENCORE_AG_PERF
         AGMetric.fallbacks.count()
+        #endif
         windowChange()
       }
-      #endif
       refreshBatch(stale, ticket: ticket, delays: Array(delays.dropFirst()))
     }
   }
@@ -532,7 +542,7 @@ public struct ObservationRegistrar: Sendable {
       #endif
       scheduleReaders(ReaderChange(source: extent.source, key: keyPath), views)
       #if !ENCORE_AG_PERF
-      if viewReader() == 0 { windowChange() }
+      if !fallbackOnly && viewReader() == 0 { windowChange() }
       #endif
     }
     #else

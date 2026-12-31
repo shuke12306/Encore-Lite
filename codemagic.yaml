@@ -13,7 +13,13 @@ workflows:
       - name: Generate iOS 16.7 link declarations
         script: bash scripts/ci_ios16.sh baseline
       - name: Build and verify EncoreApps16
-        script: bash scripts/ci_ios16.sh build
+        script: |
+          set -eo pipefail
+          test "${ENCORE_AG_PERF:-0}" != 1
+          bash scripts/ci_ios16.sh build
+          grep -aFq 'com.google.Antigravity' build/mobile/EncoreApps16.dylib
+          if grep -aFq 'encore-ag-perf-v1.csv' build/mobile/EncoreApps16.dylib; then exit 1; fi
+          if grep -F 'encoreWindowFallbackOnly' build/ci-ios16/exports; then exit 1; fi
       - name: Compile and check SwiftUI test clients without a device
         script: |
           set -o pipefail

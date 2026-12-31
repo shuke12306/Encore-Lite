@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
-#include <string.h>
+#include "../../shims/mobile/WindowRefreshPolicy.h"
 
 // The first index is zero. Only numeric totals are passed from the shims.
 #define AG_METRICS(X) \
@@ -23,7 +23,7 @@ typedef struct {
 } AGSample;
 
 static inline bool agAllowed(const char *identifier) {
-    return identifier && !strcmp(identifier, "com.google.Antigravity");
+    return encoreUsesTargetedRefresh(identifier);
 }
 static inline bool agLive(uint32_t serial, uint32_t ticket, bool running) {
     return running && ticket == serial && serial > 0 && serial <= AG_limit;
