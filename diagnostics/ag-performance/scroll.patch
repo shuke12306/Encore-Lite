@@ -1,0 +1,83 @@
+diff --git a/shims/missing/swiftui/Scrolling.swift b/shims/missing/swiftui/Scrolling.swift
+index e1e6c12..562f226 100644
+--- a/shims/missing/swiftui/Scrolling.swift
++++ b/shims/missing/swiftui/Scrolling.swift
+@@ -272,11 +272,57 @@ public func encoreCustomTarget(_ behavior: Any, _ proposed: CGRect, _ original:
+     return target.rect
+ }
+
++#if ENCORE_IOS15
++private let settlePosition = false
++#else
++// Other clients can use transient IDs to drive live UI during a drag.
++private let settlePosition = Bundle.main.bundleIdentifier == "com.google.Antigravity"
++#endif
++
++// Writing every passing ID to the binding makes Antigravity reconstruct
++// the transcript while the finger is moving. Keep only the final user
++// position. Geometry and visibility callbacks still drive pagination.
++@available(iOS 17.0, *)
++@MainActor private final class SettledPosition {
++    private var pending: (AnyHashable, ScrollPosition, Binding<ScrollPosition>)?
++    private var deadline = DispatchTime.now()
++    private var armed = false
++
++    func record(_ id: AnyHashable, _ current: ScrollPosition, _ source: Binding<ScrollPosition>) {
++        if current.identifier.map({ AnyHashable($0) }) == id {
++            pending = nil
++            return
++        }
++        // One timer per burst, including reversals and reused views.
++        deadline = .now() + .milliseconds(140)
++        pending = (id, current, source)
++        if !armed { arm() }
++    }
++
++    private func arm() {
++        armed = true
++        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak self] in
++            guard let self else { return }
++            self.armed = false
++            guard let (id, before, source) = self.pending else { return }
++            if DispatchTime.now() < self.deadline { self.arm(); return }
++            self.pending = nil
++            // A newer programmatic scroll wins over a deferred user report.
++            let current = source.wrappedValue
++            guard current == before, current.xValue == before.xValue, current.yValue == before.yValue,
++                  current.idType == before.idType, current.idAnchor == before.idAnchor else { return }
++            source.wrappedValue.followed(id)
++        }
++    }
++    func cancel() { pending = nil }
++}
++
+ @available(iOS 17.0, *)
+ private struct EncorePositionModifier: ViewModifier {
+     let source: Binding<ScrollPosition>     // a property, so that SwiftUI sees the app change it
+     let anchor: UnitPoint?
+     private var position: ScrollPosition { source.wrappedValue }
++    private let delivery = State(initialValue: settlePosition ? SettledPosition() : nil)
+     init(source: Binding<ScrollPosition>, anchor: UnitPoint?) {
+         self.source = source
+         self.anchor = anchor
+@@ -286,12 +332,19 @@ private struct EncorePositionModifier: ViewModifier {
+             follow(AnyView(content.background(EncorePositionProbe(position: position))))
+                 .onAppear { go(proxy) }
+                 .onChange(of: position) { _ in go(proxy) }
++                .onDisappear { delivery.wrappedValue?.cancel() }
+         }
+     }
+     private func follow(_ content: AnyView) -> AnyView {
+         guard let type = position.idType, type != Never.self else { return content }
++        let delivery = self.delivery.wrappedValue
+         return followTargets(content, type, anchor) { id, byUser in
+-            if byUser, position.identifier.map({ AnyHashable($0) }) != id { source.wrappedValue.followed(id) }
++            guard byUser else { return }
++            if let delivery {
++                delivery.record(id, position, source)
++            } else if position.identifier.map({ AnyHashable($0) }) != id {
++                source.wrappedValue.followed(id)
++            }
+         }
+     }
+     private func go(_ proxy: ScrollViewProxy) {

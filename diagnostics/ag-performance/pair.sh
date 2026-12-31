@@ -1,0 +1,51 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root="$PWD"
+out="$root/build/pair-out"
+fixture="$root/diagnostics/ag-performance"
+rev=83d7190e1152741409eb5e281f63abceb79ee239
+file=shims/missing/swiftui/Scrolling.swift
+if [[ "$1" == prepare ]]; then
+    mkdir -p "$out"
+    git init -q build/pair-src
+    git -C build/pair-src fetch -q --depth=1 --no-tags https://github.com/px86-dev/Encore-Lite.git "$rev"
+    git -C build/pair-src checkout -q --detach FETCH_HEAD
+    # Use the host driver without the separate Google storage change's test.
+    sed '/bash scripts\/test_storage_grid.sh/d' scripts/ci_ios16.sh > build/pair-src/scripts/ci_ios16.sh
+fi
+cd build/pair-src
+test "$(git rev-parse HEAD)" = "$rev"
+if [[ "$1" == prepare || "$1" == baseline ]]; then
+    bash scripts/ci_ios16.sh "$1"
+    exit
+fi
+if [[ "$1" == Candidate ]]; then
+    git apply --check "$fixture/scroll.patch"
+    git apply "$fixture/scroll.patch"
+    test "$(git diff --name-only)" = "$file"
+    python3 - "$file" "$fixture/DeliveryTest.swift" <<'PY'
+from pathlib import Path
+import sys
+s = Path(sys.argv[1]).read_text()
+pos = s[s.index('public struct ScrollPosition:'):s.index('@available(iOS 17.0, *)\npublic struct ScrollTarget {')]
+delivery = s[s.index('@MainActor private final class SettledPosition'):s.index('@available(iOS 17.0, *)\nprivate struct EncorePositionModifier')]
+checks = Path(sys.argv[2]).read_text()
+Path('build/DeliveryTest.swift').write_text('import SwiftUI\nimport Foundation\n'+pos+delivery+checks)
+PY
+    xcrun swiftc -parse-as-library build/DeliveryTest.swift -o build/check-delivery
+    build/check-delivery
+else
+    test "$1" == Upstream
+    git diff --quiet
+fi
+git hash-object "$file" > "$out/$1.source"
+bash scripts/ci_ios16.sh build
+bash scripts/ci_ios16.sh test | tee "$out/$1.clients"
+cp build/mobile/EncoreApps16.dylib "$out/$1.dylib"
+LC_ALL=C sort build/ci-ios16/exports > "build/$1.exports"
+if [[ "$1" == Candidate ]]; then
+    cmp build/Upstream.exports build/Candidate.exports
+    cd "$out"
+    shasum -a 256 Upstream.dylib Candidate.dylib > SHA256SUMS
+fi

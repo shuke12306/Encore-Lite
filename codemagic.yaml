@@ -29,6 +29,27 @@ workflows:
       - build/mobile/SHA256SUMS
       - build/mobile/SwiftUI-checks.txt
 
+  ios16-scroll-pair:
+    name: Compare iOS 16 scroll delivery against upstream 0.6.9
+    instance_type: mac_mini_m2
+    max_build_duration: 28
+    environment:
+      xcode: "27.3"
+    scripts:
+      - name: Prepare a pinned upstream checkout
+        script: |
+          set -eo pipefail
+          test "$CM_BRANCH" = "integration/ios16-181-161"
+          bash diagnostics/ag-performance/pair.sh prepare
+      - name: Prepare iOS 16 declarations
+        script: bash diagnostics/ag-performance/pair.sh baseline
+      - name: Compile upstream and check clients
+        script: bash diagnostics/ag-performance/pair.sh Upstream
+      - name: Verify delivery and build the single-file change
+        script: bash diagnostics/ag-performance/pair.sh Candidate
+    artifacts:
+      - build/pair-out/*
+
   ios16-ag-perf:
     name: Antigravity performance diagnostics (iOS 16)
     instance_type: mac_mini_m2
