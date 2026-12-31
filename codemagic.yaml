@@ -1,0 +1,38 @@
+workflows:
+  ios16-library:
+    name: iOS 16 compatibility library
+    instance_type: mac_mini_m2
+    max_build_duration: 50
+    environment:
+      xcode: "27.2"
+    scripts:
+      - name: Check branch and prepare build tools
+        script: |
+          test "$CM_BRANCH" = "integration/ios16-181-161" || exit 1
+          bash scripts/ci_ios16.sh prepare
+      - name: Generate iOS 16.7 link declarations
+        script: bash scripts/ci_ios16.sh baseline
+      - name: Build and verify EncoreApps16
+        script: bash scripts/ci_ios16.sh build
+      - name: Compile and check SwiftUI test clients without a device
+        script: bash scripts/ci_ios16.sh test
+    artifacts:
+      - build/mobile/EncoreApps16.dylib
+      - build/mobile/SHA256SUMS
+
+  menu-probe:
+    name: Standalone SwiftUI menu probes
+    instance_type: mac_mini_m2
+    max_build_duration: 10
+    environment:
+      xcode: "27.2"
+    scripts:
+      - name: Check synthetic copies and build two menu apps
+        script: |
+          test "$CM_BRANCH" = "integration/ios16-181-161" || exit 1
+          bash diagnostics/menu-picker/build.sh
+    artifacts:
+      - build/menu-probe/*.ipa
+      - build/menu-probe/*.dSYM.zip
+      - build/menu-probe/*.txt
+      - build/menu-probe/SHA256SUMS

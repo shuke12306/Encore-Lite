@@ -73,6 +73,8 @@ final class ScrollProbe: UIView {
     private var visibilityChanged = false
     /// For what is set on a scroll view from outside: the one this is behind, never the one it is in.
     var isSetting = false
+    /// When false, ignore scroll offset changes and react only to size, contentSize and inset changes.
+    var tracksOffset = true
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -187,12 +189,19 @@ final class ScrollProbe: UIView {
         }
         guard best !== scroll else { return }
         scroll = best
-        observations = [
-            best.observe(\.contentOffset) { [weak self] _,_ in DispatchQueue.main.async { self?.requestSample() } },
-            best.observe(\.contentSize) { [weak self] _,_ in DispatchQueue.main.async { self?.requestSample() } },
-            best.observe(\.bounds) { [weak self] _,_ in DispatchQueue.main.async { self?.requestSample() } },
-            best.observe(\.contentInset) { [weak self] _,_ in DispatchQueue.main.async { self?.requestSample() } }
+        var list: [NSKeyValueObservation] = [
+            best.observe(\.contentSize) { [weak self] _, _ in self?.scheduleSample() },
+            best.observe(\.contentInset) { [weak self] _, _ in self?.scheduleSample() }
         ]
+        if tracksOffset {
+            list.append(best.observe(\.contentOffset) { [weak self] _, _ in self?.scheduleSample() })
+            list.append(best.observe(\.bounds) { [weak self] _, _ in self?.scheduleSample() })
+        } else {
+            list.append(best.observe(\.bounds, options: [.old, .new]) { [weak self] _, change in
+                if change.oldValue?.size != change.newValue?.size { self?.scheduleSample() }
+            })
+        }
+        observations = list
         // During a cross-fade the old list can stay in the window without
         // sending another layout or offset change. Observe only the path
         // that won the sibling search. An enclosing scroll always owns its
@@ -213,6 +222,14 @@ final class ScrollProbe: UIView {
     private static func same(_ a: CGRect, _ b: CGRect) -> Bool {
         let common = a.intersection(b), area = common.width * common.height
         return area > 0 && area >= 0.85 * a.width * a.height && area >= 0.85 * b.width * b.height
+    }
+
+    private nonisolated func scheduleSample() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolatedAnyway { self.requestSample() }
+        } else {
+            DispatchQueue.main.async { [weak self] in self?.requestSample() }
+        }
     }
 
     private nonisolated func recheckVisibility() {

@@ -105,6 +105,7 @@ struct ScrollAnchorProbe: UIViewRepresentable {
     func makeUIView(context: Context) -> ScrollProbe {
         let probe = ScrollProbe()
         probe.isSetting = true
+        probe.tracksOffset = false
         probe.isUserInteractionEnabled = false
         return probe
     }

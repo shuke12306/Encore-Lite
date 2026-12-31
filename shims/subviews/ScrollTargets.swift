@@ -75,20 +75,46 @@ import UIKit
 
     /// The target in front: the one nearest to the anchor, or else the first of which at least half can be seen.
     func front(_ anchor: UnitPoint?) -> AnyHashable? {
-        let area = visible, all = frames.filter { $0.id != nil }
+        guard let scroll else { return nil }
+        let area = visible
         guard area.width > 0, area.height > 0 else { return nil }
         let horizontal = isHorizontal
         if let anchor {
-            func distance(_ frame: CGRect) -> CGFloat {
-                horizontal ? abs(frame.minX + frame.width * anchor.x - area.minX - area.width * anchor.x) : abs(frame.minY + frame.height * anchor.y - area.minY - area.height * anchor.y)
+            let targetPoint = horizontal ? area.minX + area.width * anchor.x : area.minY + area.height * anchor.y
+            var bestID: AnyHashable?
+            var bestDistance = CGFloat.greatestFiniteMagnitude
+            var bestLead = CGFloat.greatestFiniteMagnitude
+            for marker in markers.allObjects {
+                guard let id = marker.identity, marker.window != nil, marker.isDescendant(of: scroll) else { continue }
+                let frame = marker.convert(marker.bounds, to: scroll)
+                let lead = horizontal ? frame.minX : frame.minY
+                let distance = horizontal ? abs(frame.minX + frame.width * anchor.x - targetPoint)
+                                          : abs(frame.minY + frame.height * anchor.y - targetPoint)
+                if distance < bestDistance || (distance == bestDistance && lead < bestLead) {
+                    bestDistance = distance
+                    bestLead = lead
+                    bestID = id
+                }
             }
-            return all.min { distance($0.frame) < distance($1.frame) }?.id
+            return bestID
         }
-        return all.first { target in
-            let seen = target.frame.intersection(area)
-            guard !seen.isNull else { return false }
-            return horizontal ? seen.width >= min(target.frame.width, area.width) / 2 : seen.height >= min(target.frame.height, area.height) / 2
-        }?.id
+        var bestID: AnyHashable?
+        var bestLead = CGFloat.greatestFiniteMagnitude
+        for marker in markers.allObjects {
+            guard let id = marker.identity, marker.window != nil, marker.isDescendant(of: scroll) else { continue }
+            let frame = marker.convert(marker.bounds, to: scroll)
+            let lead = horizontal ? frame.minX : frame.minY
+            guard lead < bestLead else { continue }
+            let seen = frame.intersection(area)
+            guard !seen.isNull else { continue }
+            let meets = horizontal ? seen.width >= min(frame.width, area.width) / 2
+                                   : seen.height >= min(frame.height, area.height) / 2
+            if meets {
+                bestLead = lead
+                bestID = id
+            }
+        }
+        return bestID
     }
 
     // MARK: Coming to rest
