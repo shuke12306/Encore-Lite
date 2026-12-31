@@ -93,12 +93,20 @@ final class ScrollProbe: UIView {
     }
 
     func requestSample() {
+        #if ENCORE_AG_PERF
+        AGMetric.scrollRequests.count()
+        #endif
         guard !pending, window != nil else { return }
         pending = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pending = false
             guard self.window != nil else { return }
+            #if ENCORE_AG_PERF
+            AGMetric.scrollRuns.count()
+            let agBegan = AGMetric.start()
+            defer { AGMetric.scrollUs.elapsed(agBegan) }
+            #endif
             if self.scroll == nil || self.scroll?.window !== self.window {
                 self.observations.removeAll()
                 self.scroll = nil
@@ -108,6 +116,11 @@ final class ScrollProbe: UIView {
             }
             self.visibilityChanged = false
             if let scroll = self.scroll {
+                #if ENCORE_AG_PERF
+                if scroll.isDragging { AGMetric.dragging.count() }
+                if scroll.isDecelerating { AGMetric.coasting.count() }
+                if scroll.refreshControl?.isRefreshing == true { AGMetric.refreshing.count() }
+                #endif
                 self.handle?(scroll)
             }
             if self.scroll == nil || self.provisional {

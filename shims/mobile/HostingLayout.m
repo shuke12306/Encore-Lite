@@ -4,6 +4,9 @@
 // alternating pair of proposed sizes must not restart the budget indefinitely.
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#if ENCORE_AG_PERF
+#import "Measure.h"
+#endif
 
 @interface EncoreHostPasses : NSObject {
 @public
@@ -64,6 +67,9 @@ static void wrapHostMethod(Class cls, SEL selector, BOOL isLayout) {
                 }
                 if (state->total >= frameLimit) {
                     state->pending = YES;
+#if ENCORE_AG_PERF
+                    encoreAGMark(AG_layoutDeferred);
+#endif
                     return;
                 }
                 if (!CGSizeEqualToSize(size, state->size)) {
@@ -72,6 +78,9 @@ static void wrapHostMethod(Class cls, SEL selector, BOOL isLayout) {
                 }
                 if (state->passes >= stableLimit) {
                     state->pending = YES;
+#if ENCORE_AG_PERF
+                    encoreAGMark(AG_layoutDeferred);
+#endif
                     return;
                 }
                 state->passes++;
@@ -82,6 +91,15 @@ static void wrapHostMethod(Class cls, SEL selector, BOOL isLayout) {
                 return;
             }
         }
+#if ENCORE_AG_PERF
+        if (isLayout && state && state->wrapper == cls) {
+            uint64_t start = encoreAGStart();
+            encoreAGMark(AG_hostLayouts);
+            original(view, selector);
+            encoreAGEnd(AG_layoutUs, start);
+            return;
+        }
+#endif
         original(view, selector);
     });
     // Add inherited methods on this concrete class only. Replacing a

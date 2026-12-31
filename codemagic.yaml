@@ -23,6 +23,39 @@ workflows:
       - build/mobile/SHA256SUMS
       - build/mobile/SwiftUI-checks.txt
 
+  ios16-ag-perf:
+    name: Antigravity performance diagnostics (iOS 16)
+    instance_type: mac_mini_m2
+    max_build_duration: 25
+    environment:
+      xcode: "27.3"
+      vars:
+        ENCORE_AG_PERF: "1"
+    scripts:
+      - name: Check scope and prepare build tools
+        script: |
+          set -eo pipefail
+          test "$CM_BRANCH" = "integration/ios16-181-161"
+          bash scripts/ci_ios16.sh prepare
+          xcrun clang -std=c11 -Wall -Wextra -Werror diagnostics/ag-performance/test_meter.c -o build/ci-ios16/test_meter
+          build/ci-ios16/test_meter
+      - name: Generate iOS 16.7 link declarations
+        script: bash scripts/ci_ios16.sh baseline
+      - name: Build and verify the diagnostic library
+        script: |
+          set -eo pipefail
+          bash scripts/ci_ios16.sh build
+          grep -aFq 'encore-ag-perf-v1.csv' build/mobile/EncoreApps16.dylib
+          if grep -E 'encoreAG(Mark|Start|End|Deferred)|EncoreAGFrameMeterV1' build/ci-ios16/exports; then exit 1; fi
+      - name: Check SwiftUI client linkage and rendering
+        script: |
+          set -o pipefail
+          bash scripts/ci_ios16.sh test | tee build/mobile/SwiftUI-checks.txt
+    artifacts:
+      - build/mobile/EncoreApps16.dylib
+      - build/mobile/SHA256SUMS
+      - build/mobile/SwiftUI-checks.txt
+
   menu-probe:
     name: Standalone SwiftUI menu probes
     instance_type: mac_mini_m2

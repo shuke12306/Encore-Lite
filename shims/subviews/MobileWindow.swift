@@ -47,6 +47,9 @@ private protocol WindowUpdates: AnyObject {
 
 @_cdecl("encoreWindowChange")
 public func encoreWindowChange() {
+    #if ENCORE_AG_PERF
+    AGMetric.windowRequests.count()
+    #endif
     DispatchQueue.main.async {
         guard let root = activeRoot(),
               let updates = objc_getAssociatedObject(root, &updateKey) as? any WindowUpdates else { return }
@@ -106,6 +109,11 @@ private final class LazyWindow<Content: View>: WindowUpdates, @unchecked Sendabl
         guard let root = owner, root.viewIfLoaded?.window?.rootViewController === root,
               objc_getAssociatedObject(root, &updateKey) as? LazyWindow === self else { return }
         generation &+= 1
+        #if ENCORE_AG_PERF
+        AGMetric.windowBuilds.count()
+        let agBegan = AGMetric.start()
+        defer { AGMetric.windowUs.elapsed(agBegan) }
+        #endif
         let revision = generation
         cancel?()
         let (content, stop) = observeWindow(make) { [weak self] in

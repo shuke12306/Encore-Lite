@@ -261,6 +261,9 @@ private struct EncoreChange<Value: Equatable>: ViewModifier {
 
   func body(content: Content) -> some View {
     #if ENCORE_MOBILE && !ENCORE_IOS15
+    #if ENCORE_AG_PERF
+    let _ = AGMetric.changeBodies.count()
+    #endif
     if let replacement { observing(replacement) }
     else { observing(content) }
     #elseif ENCORE_MOBILE

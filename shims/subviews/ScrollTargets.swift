@@ -75,6 +75,11 @@ import UIKit
 
     /// The target in front: the one nearest to the anchor, or else the first of which at least half can be seen.
     func front(_ anchor: UnitPoint?) -> AnyHashable? {
+        #if ENCORE_AG_PERF
+        AGMetric.targetSearches.count()
+        let agBegan = AGMetric.start()
+        defer { AGMetric.targetUs.elapsed(agBegan) }
+        #endif
         guard let scroll else { return nil }
         let area = visible
         guard area.width > 0, area.height > 0 else { return nil }
@@ -298,6 +303,9 @@ private struct TargetLayout<Content: View>: View {
     let content: Content, isEnabled: Bool
     @Environment(\.scrollTargets) private var targets
     var body: some View {
+        #if ENCORE_AG_PERF
+        let _ = AGMetric.targetBodies.count()
+        #endif
         if isEnabled, let targets, let stack = content as? any TargetStack { stack.marked(targets) } else { content }
     }
 }

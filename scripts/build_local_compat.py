@@ -196,6 +196,15 @@ def compile_all(work, *, mobile=False, diagnostics=(), ios15=False):
     ios = sdk / 'System/iOSSupport'
     frameworks = ios / 'System/Library/Frameworks'
     common = ['swiftc', '-sdk', sdk, '-O', '-whole-module-optimization', '-enable-library-evolution', '-parse-as-library']
+    meter = mobile and not ios15 and os.environ.get('ENCORE_AG_PERF') == '1'
+    probe = ROOT / 'diagnostics/ag-performance'
+    if meter:
+        # Both languages share counter slots. Do not accept a reordered list.
+        c_names = re.findall(r'X\((\w+)\)', (probe / 'Measure.h').read_text())
+        swift_names = [n.strip() for row in re.findall(r'^    case (.+)$', (probe / 'Probe.swift').read_text(), re.M)
+                       for n in row.split(',')]
+        if not c_names or c_names != swift_names:
+            raise ValueError('Mismatched performance counters')
     if mobile:
         common += ['-D', 'ENCORE_MOBILE']
         if ios15:
@@ -228,6 +237,9 @@ def compile_all(work, *, mobile=False, diagnostics=(), ios15=False):
         ('EncoreViews', (SHIMS / 'subviews').glob('*.swift'), 'views.o')
     ]:
         flags = desktop if module == 'Observation' else catalyst
+        if meter and module in ('EncoreSwiftUIExt', 'EncoreViews', 'Observation'):
+            files = [*files, probe / 'Probe.swift']
+            flags = [*flags, '-D', 'ENCORE_AG_PERF']
         run(common + flags + ['-I', work, '-module-name', module, '-emit-object', *sorted(files), '-o', obj])
         if module != 'Observation':
             target_platform(work / obj)
@@ -318,9 +330,13 @@ def compile_all(work, *, mobile=False, diagnostics=(), ios15=False):
         objects.extend(swiftdata.result())
         objects.extend(sorted((SHIMS / 'mobile').glob('*.c')))
         objects.append(SHIMS / 'modern/runtime/Availability.c')   # `#available` for widget extensions (rewrite_app.py)
-        for source in sorted((SHIMS / 'mobile').glob('*.m')):
+        objc_sources = sorted((SHIMS / 'mobile').glob('*.m'))
+        if meter:
+            objc_sources.append(probe / 'Meter.m')
+        for source in objc_sources:
             obj = work / (source.stem + '.o')
-            run(['clang', *catalyst, '-isysroot', sdk, '-mcpu=apple-a9', '-fobjc-arc', '-fblocks',
+            extra = ['-DENCORE_AG_PERF', '-I', probe] if meter and source.name == 'HostingLayout.m' else []
+            run(['clang', *catalyst, *extra, '-isysroot', sdk, '-mcpu=apple-a9', '-fobjc-arc', '-fblocks',
                  '-I', OPUS / 'include', '-O2', '-Wno-deprecated-declarations', '-c', source, '-o', obj])
             target_platform(obj)
             objects.append(obj)

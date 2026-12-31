@@ -39,8 +39,16 @@ private struct ReaderDependency: Hashable {
   let change: ReaderChange
 }
 
+#if ENCORE_AG_PERF
+@_silgen_name("encoreAGDeferred") private func agDeferred() -> UInt32
+#endif
 private let pendingViews = _ManagedCriticalState([ReaderChange: Set<UInt64>]())
 private func scheduleReaders(_ change: ReaderChange, _ readers: Set<UInt64>) {
+  #if ENCORE_AG_PERF
+  // Tie the policy to the batch, even if the first timeout crosses a
+  // foreground boundary. Reader acknowledgement and retry timing stay intact.
+  let trial = agDeferred() != 0
+  #endif
   let enqueue = pendingViews.withCriticalRegion { pending in
     let empty = pending.isEmpty
     pending[change, default: []].formUnion(readers)
@@ -61,13 +69,26 @@ private func scheduleReaders(_ change: ReaderChange, _ readers: Set<UInt64>) {
         }
       }
       guard !batch.isEmpty else { return }
+      #if ENCORE_AG_PERF
+      AGMetric.batches.count()
+      #endif
+      #if ENCORE_AG_PERF
+      let ticket = RefreshTicket(trial)
+      #else
       let ticket = RefreshTicket()
+      #endif
       awaitingViews.withCriticalRegion { waiting in
         for dependency in batch { waiting[dependency] = ticket }
       }
       refreshBatch(batch, ticket: ticket, delays: [100, 300, 900])
     }
   }
+  #if ENCORE_AG_PERF
+  if viewReader() == 0 {
+    AGMetric.candidates.count()
+    if !trial { windowChange() }
+  }
+  #endif
 }
 
 // An invalidation can be swallowed when it arrives in the same update cycle that
@@ -76,12 +97,26 @@ private func scheduleReaders(_ change: ReaderChange, _ readers: Set<UInt64>) {
 // refresh is refreshed once more, a few times with growing delays.
 // Register before invalidation so a synchronous read can acknowledge it.
 // An older timeout must never consume a newer invalidation of the same view.
-private final class RefreshTicket: Sendable {}
+private final class RefreshTicket: Sendable {
+  #if ENCORE_AG_PERF
+  let trial: Bool
+  init(_ trial: Bool) { self.trial = trial }
+  #endif
+}
 private let awaitingViews = _ManagedCriticalState([ReaderDependency: RefreshTicket]())
 private func refreshBatch(_ batch: Set<ReaderDependency>, ticket: RefreshTicket, delays: [Int]) {
   // One layout can serve multiple pending properties. A partial layout
   // acknowledges only the properties it actually read.
-  for view in Set(batch.map(\.view)) { refreshReader(view) }
+  #if ENCORE_AG_PERF
+  let agBegan = AGMetric.start()
+  defer { AGMetric.readerUs.elapsed(agBegan) }
+  #endif
+  for view in Set(batch.map(\.view)) {
+    #if ENCORE_AG_PERF
+    AGMetric.readers.count()
+    #endif
+    refreshReader(view)
+  }
   guard let delay = delays.first else { return }
   DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) {
     let stale = awaitingViews.withCriticalRegion { waiting -> Set<ReaderDependency> in
@@ -92,6 +127,14 @@ private func refreshBatch(_ batch: Set<ReaderDependency>, ticket: RefreshTicket,
       return stale
     }
     if !stale.isEmpty {
+      #if ENCORE_AG_PERF
+      AGMetric.retried.count()
+      // 521a9bf: only the first retry may escalate to the entire window.
+      if ticket.trial && delays.count == 3 {
+        AGMetric.fallbacks.count()
+        windowChange()
+      }
+      #endif
       refreshBatch(stale, ticket: ticket, delays: Array(delays.dropFirst()))
     }
   }
@@ -478,11 +521,19 @@ public struct ObservationRegistrar: Sendable {
     #endif
     #if ENCORE_MOBILE
     let views = extent.readers.withCriticalRegion { $0.removeValue(forKey: keyPath) }
+    #if ENCORE_AG_PERF
+    AGMetric.writes.count()
+    #endif
     context.didSet(subject, keyPath: keyPath)
     observationLog("write \(Subject.self).\(Member.self) \(keyPath) views=\(views?.count ?? 0) main=\(pthread_main_np())")
     if let views {
+      #if ENCORE_AG_PERF
+      AGMetric.scheduled.count()
+      #endif
       scheduleReaders(ReaderChange(source: extent.source, key: keyPath), views)
+      #if !ENCORE_AG_PERF
       if viewReader() == 0 { windowChange() }
+      #endif
     }
     #else
     context.didSet(subject, keyPath: keyPath)
