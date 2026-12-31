@@ -12,8 +12,17 @@ if [[ "${1:-}" == prepare ]]; then
     xcrun swiftc --version
     xcrun --sdk macosx --show-sdk-version
     df -h .
-    python3 --version
-    python3 -m venv "$tools"
+    # Some hosted Python installations lack the SSL module needed by pip.
+    py=python3
+    if ! "$py" -c 'import ssl'; then
+        py="$(brew --prefix)/bin/python3"
+        if ! "$py" -c 'import ssl'; then
+            brew install python@3.13
+            py="$(brew --prefix python@3.13)/bin/python3.13"
+        fi
+    fi
+    "$py" -c 'import ssl, sys; print(sys.version, ssl.OPENSSL_VERSION)'
+    "$py" -m venv "$tools"
     "$tools/bin/python3" -m pip install --only-binary=:all: 'numpy>=2,<3'
     if [[ ! -s "$(brew --prefix opus)/lib/libopus.a" ]]; then
         brew install opus
