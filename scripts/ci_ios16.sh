@@ -33,6 +33,13 @@ case "${1:-}" in
         bash scripts/ios15_baseline.sh 20H19
         ;;
     build)
+        # Declaration numbers are SDK-specific. Regenerate this module's memo
+        # on the build host and restore the checkout even when compilation fails.
+        memo=shims/older15/inert/FoundationModels.dropped
+        cp "$memo" "$tools/FoundationModels.dropped"
+        PWD_ROOT="$PWD"
+        trap 'cp "$tools/FoundationModels.dropped" "$PWD_ROOT/$memo"' EXIT
+        printf '\n\n' > "$memo"
         python3 scripts/build_lite.py --prepared
         cd build/mobile
         lipo EncoreApps16.dylib -verify_arch arm64
