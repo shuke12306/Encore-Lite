@@ -4,15 +4,23 @@
 #import <QuartzCore/QuartzCore.h>
 #import <stdatomic.h>
 #import <time.h>
+#import <objc/runtime.h>
 #import "Measure.h"
 
-static _Atomic(bool) collecting, deferred;
+static _Atomic(bool) collecting;
 static _Atomic(uint32_t) counters[AG_count];
 static inline uint64_t nowUs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000; }
 static uint32_t us32(uint64_t d) { return d > UINT32_MAX ? UINT32_MAX : (uint32_t)d; }
 
-uint32_t encoreAGDeferred(void) {
-    return atomic_load_explicit(&deferred, memory_order_relaxed);
+static uint64_t cpuUs(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) return 0;
+    return (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+static void peak(unsigned slot, uint32_t value) {
+    uint32_t old = atomic_load_explicit(&counters[slot], memory_order_relaxed);
+    while (old < value && !atomic_compare_exchange_weak_explicit(
+        &counters[slot], &old, value, memory_order_relaxed, memory_order_relaxed)) {}
 }
 void encoreAGMark(uint32_t index) {
     if (index < AG_count && atomic_load_explicit(&collecting, memory_order_relaxed))
@@ -22,8 +30,15 @@ uint64_t encoreAGStart(void) {
     return atomic_load_explicit(&collecting, memory_order_relaxed) ? nowUs() : 0;
 }
 void encoreAGEnd(uint32_t index, uint64_t start) {
-    if (start && index < AG_count && atomic_load_explicit(&collecting, memory_order_relaxed))
-        atomic_fetch_add_explicit(&counters[index], us32(nowUs() - start), memory_order_relaxed);
+    if (!start || index >= AG_count || !atomic_load_explicit(&collecting, memory_order_relaxed)) return;
+    uint32_t t = us32(nowUs() - start);
+    atomic_fetch_add_explicit(&counters[index], t, memory_order_relaxed);
+    if (index == AG_layoutUs) {
+        peak(AG_layoutMaxUs, t);
+        if (t > 8000) encoreAGMark(AG_layoutOver8);
+        if (t > 16000) encoreAGMark(AG_layoutOver16);
+        if (t > 50000) encoreAGMark(AG_layoutOver50);
+    } else if (index == AG_scrollUs) peak(AG_scrollMaxUs, t);
 }
 
 // One bounded CSV for this run. Only relative time, counts and durations.
@@ -34,47 +49,72 @@ static void save(AGSample s, uint32_t run, uint32_t atMs, uint32_t spanMs, bool 
         static NSMutableString *text;
         static uint32_t pending;
         if (!text) {
-            text = [NSMutableString stringWithString:@"run,trial,atMs,spanMs,ticks,gapMaxUs,over33,over50,over100,periodMinUs,periodMaxUs,pings,queueMaxUs,queueOver50"];
+            text = [NSMutableString stringWithString:@"run,atMs,spanMs,ticks,gapMaxUs,over33,over50,over100,periodMinUs,periodMaxUs,pings,queueMaxUs,queueOver50"];
 #define AG_LABEL(name) [text appendFormat:@",%s", #name];
             AG_METRICS(AG_LABEL)
 #undef AG_LABEL
             [text appendString:@"\n"];
         }
-        [text appendFormat:@"%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
-            run, (uint32_t)agTrial(run), atMs, spanMs, s.ticks, s.gapMaxUs, s.over33, s.over50, s.over100,
+        [text appendFormat:@"%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
+            run, atMs, spanMs, s.ticks, s.gapMaxUs, s.over33, s.over50, s.over100,
             s.periodMinUs, s.periodMaxUs, s.pings, s.queueMaxUs, s.queueOver50];
         for (unsigned i = 0; i < AG_count; i++) [text appendFormat:@",%u", s.values[i]];
         [text appendString:@"\n"];
-        if (++pending < 8 && !end) return;
+        if (++pending < 16 && !end) return;
         pending = 0;
-        NSString *leaf = @"encore-ag-perf-v1.csv";
+        NSString *leaf = @"encore-ag-scroll-v2.csv";
         NSData *bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
-        if (![bytes writeToFile:[@"/private/var/tmp" stringByAppendingPathComponent:leaf]
-                        options:NSDataWritingAtomic error:nil]) {
-            [bytes writeToFile:[NSTemporaryDirectory() stringByAppendingPathComponent:leaf]
-                       options:NSDataWritingAtomic error:nil];
-        }
+        [bytes writeToFile:[NSTemporaryDirectory() stringByAppendingPathComponent:leaf]
+                   options:NSDataWritingAtomic error:nil];
     });
 }
 
 static uint32_t session;
-static uint64_t began, boundary, prior;
+static uint64_t began, boundary, prior, cpuBoundary;
 static bool active;
 static CADisplayLink *display;
 static AGSample current;
+
+// Only a scroll view known to ScrollTargets can contribute to the geometry
+// stream. Multiple geometry probes for the same list share one prior sample.
+__attribute__((visibility("hidden")))
+@interface EncoreAGExtentV2 : NSObject {
+@public
+    AGTravel priorPosition;
+}
+@end
+@implementation EncoreAGExtentV2
+@end
+
+void encoreAGScroll(void *view, uint32_t target) {
+    if (!active || !view) return; // MainActor callers only
+    static char key;
+    UIScrollView *scroll = (__bridge UIScrollView *)view;
+    EncoreAGExtentV2 *state = objc_getAssociatedObject(scroll, &key);
+    if (!state && target) {
+        state = [EncoreAGExtentV2 new];
+        objc_setAssociatedObject(scroll, &key, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!state || !scroll.window) return;
+    agTravel(&state->priorPosition, session, scroll.contentSize.height,
+             scroll.contentOffset.y + scroll.adjustedContentInset.top,
+             scroll.bounds.size.height, current.values);
+}
 
 static void cut(uint64_t now, bool end) {
     if (!active || !agCut(now - began, now - boundary, end)) return;
     end = end || now - began >= AG_sessionMs * 1000u;
     if (end) {
         active = false;
-        atomic_store_explicit(&deferred, false, memory_order_relaxed);
         atomic_store_explicit(&collecting, false, memory_order_relaxed);
         [display invalidate];
         display = nil;
     }
     for (unsigned i = 0; i < AG_count; i++)
-        current.values[i] = atomic_exchange_explicit(&counters[i], 0, memory_order_relaxed);
+        current.values[i] += atomic_exchange_explicit(&counters[i], 0, memory_order_relaxed);
+    uint64_t cpu = cpuUs();
+    if (cpuBoundary && cpu >= cpuBoundary) current.values[AG_mainCpuUs] = us32(cpu - cpuBoundary);
+    cpuBoundary = cpu;
     save(current, session, us32((boundary - began) / 1000), us32((now - boundary) / 1000), end);
     current = (AGSample){0};
     boundary = now;
@@ -96,9 +136,9 @@ static void ping(uint32_t ticket) {
 }
 
 __attribute__((visibility("hidden")))
-@interface EncoreAGFrameMeterV1 : NSObject
+@interface EncoreAGFrameMeterV2 : NSObject
 @end
-@implementation EncoreAGFrameMeterV1
+@implementation EncoreAGFrameMeterV2
 - (void)tick:(CADisplayLink *)link {
     if (!active || link != display) return;
     uint64_t now = nowUs();
@@ -114,13 +154,13 @@ static void start(void) {
     if (active || session >= AG_limit || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     ++session;
     active = true;
-    atomic_store_explicit(&deferred, agTrial(session), memory_order_relaxed);
+    cpuBoundary = cpuUs();
     prior = 0;
     began = boundary = nowUs();
     current = (AGSample){0};
     for (unsigned i = 0; i < AG_count; i++) atomic_store_explicit(&counters[i], 0, memory_order_relaxed);
     atomic_store_explicit(&collecting, true, memory_order_relaxed);
-    display = [CADisplayLink displayLinkWithTarget:[EncoreAGFrameMeterV1 new] selector:@selector(tick:)];
+    display = [CADisplayLink displayLinkWithTarget:[EncoreAGFrameMeterV2 new] selector:@selector(tick:)];
     [display addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     ping(session);
 }

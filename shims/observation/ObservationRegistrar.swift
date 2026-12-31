@@ -39,9 +39,7 @@ private struct ReaderDependency: Hashable {
   let change: ReaderChange
 }
 
-#if ENCORE_AG_PERF
-@_silgen_name("encoreAGDeferred") private func agDeferred() -> UInt32
-#elseif ENCORE_IOS15
+#if ENCORE_IOS15
 private let fallbackOnly = false
 #else
 @_silgen_name("encoreWindowFallbackOnly") private func windowFallbackOnly() -> UInt32
@@ -49,11 +47,6 @@ private let fallbackOnly = windowFallbackOnly() != 0
 #endif
 private let pendingViews = _ManagedCriticalState([ReaderChange: Set<UInt64>]())
 private func scheduleReaders(_ change: ReaderChange, _ readers: Set<UInt64>) {
-  #if ENCORE_AG_PERF
-  // Tie the policy to the batch, even if the first timeout crosses a
-  // foreground boundary. Reader acknowledgement and retry timing stay intact.
-  let trial = agDeferred() != 0
-  #endif
   let enqueue = pendingViews.withCriticalRegion { pending in
     let empty = pending.isEmpty
     pending[change, default: []].formUnion(readers)
@@ -76,22 +69,14 @@ private func scheduleReaders(_ change: ReaderChange, _ readers: Set<UInt64>) {
       guard !batch.isEmpty else { return }
       #if ENCORE_AG_PERF
       AGMetric.batches.count()
-      let ticket = RefreshTicket(trial)
-      #else
-      let ticket = RefreshTicket()
       #endif
+      let ticket = RefreshTicket()
       awaitingViews.withCriticalRegion { waiting in
         for dependency in batch { waiting[dependency] = ticket }
       }
       refreshBatch(batch, ticket: ticket, delays: [100, 300, 900])
     }
   }
-  #if ENCORE_AG_PERF
-  if viewReader() == 0 {
-    AGMetric.candidates.count()
-    if !trial { windowChange() }
-  }
-  #endif
 }
 
 // An invalidation can be swallowed when it arrives in the same update cycle that
@@ -100,12 +85,7 @@ private func scheduleReaders(_ change: ReaderChange, _ readers: Set<UInt64>) {
 // refresh is refreshed once more, a few times with growing delays.
 // Register before invalidation so a synchronous read can acknowledge it.
 // An older timeout must never consume a newer invalidation of the same view.
-private final class RefreshTicket: Sendable {
-  #if ENCORE_AG_PERF
-  let trial: Bool
-  init(_ trial: Bool) { self.trial = trial }
-  #endif
-}
+private final class RefreshTicket: Sendable {}
 private let awaitingViews = _ManagedCriticalState([ReaderDependency: RefreshTicket]())
 private func refreshBatch(_ batch: Set<ReaderDependency>, ticket: RefreshTicket, delays: [Int]) {
   // One layout can serve multiple pending properties. A partial layout
@@ -132,14 +112,11 @@ private func refreshBatch(_ batch: Set<ReaderDependency>, ticket: RefreshTicket,
     if !stale.isEmpty {
       #if ENCORE_AG_PERF
       AGMetric.retried.count()
-      let shouldEscalate = ticket.trial
-      #else
-      let shouldEscalate = fallbackOnly
       #endif
       // Frequent writes during a pull-to-refresh otherwise rebuild the root
       // throughout the animation. Escalate only when a reader has not
       // acknowledged the first targeted invalidation after 100 ms.
-      if shouldEscalate && delays.count == 3 {
+      if fallbackOnly && delays.count == 3 {
         #if ENCORE_AG_PERF
         AGMetric.fallbacks.count()
         #endif
@@ -541,9 +518,12 @@ public struct ObservationRegistrar: Sendable {
       AGMetric.scheduled.count()
       #endif
       scheduleReaders(ReaderChange(source: extent.source, key: keyPath), views)
-      #if !ENCORE_AG_PERF
-      if !fallbackOnly && viewReader() == 0 { windowChange() }
-      #endif
+      if viewReader() == 0 {
+        #if ENCORE_AG_PERF
+        AGMetric.candidates.count()
+        #endif
+        if !fallbackOnly { windowChange() }
+      }
     }
     #else
     context.didSet(subject, keyPath: keyPath)

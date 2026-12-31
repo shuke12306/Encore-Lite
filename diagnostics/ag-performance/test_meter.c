@@ -7,11 +7,27 @@ int main(void) {
     assert(!agAllowed("com.google.photos") && !agAllowed("com.google.one"));
     assert(agLive(1, 1, true) && !agLive(2, 1, true) && !agLive(1, 1, false));
     assert(!agLive(0, 0, true) && !agLive(AG_limit + 1, AG_limit + 1, true));
-    for (uint32_t i = 0; i <= AG_limit + 2; ++i)
-        assert(agTrial(i) == (i == 2 || i == 4 || i == 6));
-    assert(!agCut(249999, 249999, false));
-    assert(agCut(300000, 250000, false) && agCut(5000, 5000, true));
-    assert(agCut(60000000, 10000, false));
+    assert(!agCut(124999, 124999, false));
+    assert(agCut(130000, 125000, false) && agCut(5000, 5000, true));
+    assert(agCut(90000000, 10000, false));
+    uint32_t c[AG_count] = {0};
+    AGTravel pos = {0};
+    agTravel(&pos, 1, 10000, 1300, 800, c);
+    agTravel(&pos, 1, 10000, 1292, 800, c);
+    agTravel(&pos, 1, 10000, 1292, 800, c);
+    assert(c[AG_motionUp] == 1 && !c[AG_nearTop] && !c[AG_sizeUp]);
+    agTravel(&pos, 1, 10005, 700, 800, c);
+    assert(c[AG_sizeUp] == 1 && !c[AG_bigGrow]);
+    agTravel(&pos, 1, 14205, 4900, 800, c);
+    assert(c[AG_edgeGrow] == 1 && c[AG_bigGrow] == 1 && c[AG_compensated] == 1);
+    agTravel(&pos, 2, 20000, 20, 800, c);
+    agTravel(&pos, 2, 27000, 20, 600, c);
+    assert(c[AG_bigGrow] == 1 && c[AG_extentChanges] == 1);
+    agTravel(&pos, 2, 30000, 35, 600, c);
+    assert(c[AG_edgeGrow] == 2 && c[AG_compensated] == 1);
+    agTravel(&pos, 2, NAN, 20, 600, c);
+    agTravel(&pos, 2, 50000, 20, 600, c);
+    assert(c[AG_bigGrow] == 2);
     AGSample s = {0};
     agFrame(&s, 0, 8333);
     agFrame(&s, 16667, 16667);
@@ -25,6 +41,6 @@ int main(void) {
     agPing(&s, 50000);
     agPing(&s, 220000);
     assert(s.pings == 3 && s.queueOver50 == 1 && s.queueMaxUs == 220000);
-    puts("Antigravity scope, session limits, display intervals and queue delay checks passed");
+    puts("Antigravity motion, content growth, compensation, scope, session limits, display intervals and queue delay checks passed");
     return 0;
 }

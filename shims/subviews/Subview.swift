@@ -711,7 +711,15 @@ private struct ScrollVisibilityReader: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.pending = false
+                #if ENCORE_AG_PERF
+                AGMetric.visibilityRuns.count()
+                let began = AGMetric.start()
+                defer { AGMetric.visibilityUs.elapsed(began) }
+                #endif
                 let next = self.meetsThreshold()
+                #if ENCORE_AG_PERF
+                if self.visible != next { AGMetric.visibilityActions.count() }
+                #endif
                 guard self.visible != next else { return }
                 self.visible = next
                 self.action?(next)

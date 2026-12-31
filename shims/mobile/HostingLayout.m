@@ -6,7 +6,7 @@
 #import <objc/runtime.h>
 #if ENCORE_AG_PERF
 #import "Measure.h"
-#else
+#endif
 #import "WindowRefreshPolicy.h"
 
 // Read once by the mobile Observation module, outside its reader locks.
@@ -14,7 +14,6 @@ __attribute__((visibility("hidden")))
 uint32_t encoreWindowFallbackOnly(void) {
     return encoreUsesTargetedRefresh(NSBundle.mainBundle.bundleIdentifier.UTF8String);
 }
-#endif
 
 @interface EncoreHostPasses : NSObject {
 @public
@@ -70,6 +69,9 @@ static void wrapHostMethod(Class cls, SEL selector, BOOL isLayout) {
                         state->pending = NO;
                         state->total = 0;
                         state->passes = 0;
+#if ENCORE_AG_PERF
+                        if (pending) encoreAGMark(AG_reschedules);
+#endif
                         if (pending) [host setNeedsLayout];
                     });
                 }
@@ -96,6 +98,9 @@ static void wrapHostMethod(Class cls, SEL selector, BOOL isLayout) {
             } else if (state->total >= frameLimit ||
                        (state->passes >= stableLimit && CGSizeEqualToSize(size, state->size))) {
                 state->pending = YES;
+#if ENCORE_AG_PERF
+                encoreAGMark(AG_requestsDeferred);
+#endif
                 return;
             }
         }

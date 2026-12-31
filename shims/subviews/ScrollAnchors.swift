@@ -98,7 +98,12 @@ struct ScrollAnchorProbe: UIViewRepresentable {
             let target = CGPoint(
                 x: position(offset.x, x, start.x, range.width, old?.minX, old?.width, extra.x, prior.x),
                 y: position(offset.y, y, start.y, range.height, old?.minY, old?.height, extra.y, prior.y))
-            if scroll.contentOffset != target { scroll.setContentOffset(target, animated: false) }
+            if scroll.contentOffset != target {
+                #if ENCORE_AG_PERF
+                AGMetric.anchorMoves.count()
+                #endif
+                scroll.setContentOffset(target, animated: false)
+            }
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }

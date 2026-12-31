@@ -335,7 +335,7 @@ def compile_all(work, *, mobile=False, diagnostics=(), ios15=False):
             objc_sources.append(probe / 'Meter.m')
         for source in objc_sources:
             obj = work / (source.stem + '.o')
-            extra = ['-DENCORE_AG_PERF', '-I', probe] if meter and source.name == 'HostingLayout.m' else []
+            extra = ['-DENCORE_AG_PERF', '-I', probe] if meter and source.name in ('HostingLayout.m', 'HostingNudge.m') else []
             run(['clang', *catalyst, *extra, '-isysroot', sdk, '-mcpu=apple-a9', '-fobjc-arc', '-fblocks',
                  '-I', OPUS / 'include', '-O2', '-Wno-deprecated-declarations', '-c', source, '-o', obj])
             target_platform(obj)

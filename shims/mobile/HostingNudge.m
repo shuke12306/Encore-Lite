@@ -12,6 +12,9 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <string.h>
+#if ENCORE_AG_PERF
+#import "Measure.h"
+#endif
 
 // A window can become visible before its scene is listed in connectedScenes.
 // Track these weakly so a detached host never keeps its controller alive.
@@ -57,7 +60,14 @@ static void schedulePass(unsigned slot, int milliseconds) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, milliseconds * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
         pending &= ~bit;
+#if ENCORE_AG_PERF
+        uint64_t t = encoreAGStart();
+        encoreAGMark(AG_nudgeRuns);
+#endif
         nudgeAll();
+#if ENCORE_AG_PERF
+        encoreAGEnd(AG_nudgeUs, t);
+#endif
     });
 }
 

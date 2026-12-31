@@ -22,6 +22,11 @@ import UIKit
     private var watching: [NSKeyValueObservation] = []
 
     func identity(_ child: _VariadicView_Children.Element, _ lowest: Int) -> AnyHashable? {
+        #if ENCORE_AG_PERF
+        AGMetric.identities.count()
+        let began = AGMetric.start()
+        defer { AGMetric.identityUs.elapsed(began) }
+        #endif
         for ask in identify { if let id = ask(child) { return id } }
         // The rows of ForEach(3..<9) know their place only.
         guard wantsNumbers, let place = ScrollTargets.place(child.id) else { return nil }
@@ -59,6 +64,12 @@ import UIKit
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pending = false
+            #if ENCORE_AG_PERF
+            AGMetric.targetRuns.count()
+            if let scroll = self.scroll { measureScroll(scroll, target: true) }
+            let began = AGMetric.start()
+            defer { AGMetric.targetNotifyUs.elapsed(began) }
+            #endif
             for listener in Array(self.listeners.values) { listener(self) }
         }
     }
@@ -209,22 +220,34 @@ final class TargetMarker: UIView {
     weak var targets: ScrollTargets?
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        #if ENCORE_AG_PERF
+        if window != nil { AGMetric.markerJoins.count() } else { AGMetric.markerLeaves.count() }
+        #endif
         if window != nil { targets?.joined(self) }
     }
     override func layoutSubviews() {
         super.layoutSubviews()
+        #if ENCORE_AG_PERF
+        AGMetric.markerLayouts.count()
+        #endif
         targets?.changed()
     }
 }
 private struct MarkerView: UIViewRepresentable {
     let identity: AnyHashable?, targets: ScrollTargets
     func makeUIView(context: Context) -> TargetMarker {
+        #if ENCORE_AG_PERF
+        AGMetric.markerMakes.count()
+        #endif
         let marker = TargetMarker()
         marker.isUserInteractionEnabled = false
         marker.isAccessibilityElement = false
         return marker
     }
     func updateUIView(_ marker: TargetMarker, context: Context) {
+        #if ENCORE_AG_PERF
+        AGMetric.markerUpdates.count()
+        #endif
         marker.identity = identity
         marker.targets = targets
         if marker.window != nil { targets.joined(marker) }
@@ -378,12 +401,20 @@ private struct FollowID<ID: Hashable>: ViewModifier {
                 reported.isReady = true
                 guard let front = targets.front(anchor)?.base as? ID, front != id else { return }
                 if !(scroll.isTracking || scroll.isDragging || scroll.isDecelerating) && scroll.layer.animationKeys()?.isEmpty == false { return }   // on the way to where the app sent it
+                #if ENCORE_AG_PERF
+                AGMetric.bindingChanges.count()
+                #endif
                 reported.id = front
                 id = front
             }
             .onAppear { if let id { proxy.scrollTo(id, anchor: anchor) } }
             .onChange(of: id) { target in
-                if let target, target != reported.id { proxy.scrollTo(target, anchor: anchor) }
+                if let target, target != reported.id {
+                    #if ENCORE_AG_PERF
+                    AGMetric.scrollTos.count()
+                    #endif
+                    proxy.scrollTo(target, anchor: anchor)
+                }
                 reported.id = nil
             }
         }
@@ -396,6 +427,9 @@ private struct FollowID<ID: Hashable>: ViewModifier {
     func open<ID: Hashable>(_: ID.Type) -> AnyView {
         AnyView(FollowTargets(content: content, type: ID.self, identify: { $0.id(as: ID.self).map { AnyHashable($0) } }) { targets in
             guard let scroll = targets.scroll, let front = targets.front(anchor) else { return }
+            #if ENCORE_AG_PERF
+            AGMetric.reports.count()
+            #endif
             report(front, scroll.isTracking || scroll.isDragging || scroll.isDecelerating)
         })
     }

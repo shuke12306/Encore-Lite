@@ -1,6 +1,13 @@
 import SwiftUI
 import UIKit
 
+#if ENCORE_AG_PERF
+@_silgen_name("encoreAGScroll") private func agScroll(_ address: UnsafeMutableRawPointer, _ target: UInt32)
+@MainActor func measureScroll(_ view: UIScrollView, target: Bool = false) {
+    agScroll(Unmanaged.passUnretained(view).toOpaque(), target ? 1 : 0)
+}
+#endif
+
 // SwiftUI 18 exposes the scroll view's geometry as a value. Non-frozen
 // layout lets the client obtain the size and alignment from this module.
 public struct ScrollGeometry: Equatable, CustomDebugStringConvertible {
@@ -117,6 +124,7 @@ final class ScrollProbe: UIView {
             self.visibilityChanged = false
             if let scroll = self.scroll {
                 #if ENCORE_AG_PERF
+                measureScroll(scroll)
                 if scroll.isDragging { AGMetric.dragging.count() }
                 if scroll.isDecelerating { AGMetric.coasting.count() }
                 if scroll.refreshControl?.isRefreshing == true { AGMetric.refreshing.count() }
@@ -153,6 +161,11 @@ final class ScrollProbe: UIView {
     }
 
     private func attach() {
+        #if ENCORE_AG_PERF
+        AGMetric.attachments.count()
+        let began = AGMetric.start()
+        defer { AGMetric.attachUs.elapsed(began) }
+        #endif
         var parent = superview
         var best: UIScrollView?
         var bestArea: CGFloat = 0
@@ -271,12 +284,22 @@ struct GeometryProbe<Value: Equatable>: UIViewRepresentable {
     func updateUIView(_ view: ScrollProbe, context: Context) {
         let state = context.coordinator
         view.handle = { [weak view] scroll in
+            #if ENCORE_AG_PERF
+            AGMetric.geometryCalls.count()
+            let began = AGMetric.start()
+            defer { AGMetric.geometryUs.elapsed(began) }
+            #endif
             let value = transform(scroll)
             let old = state.source === scroll ? state.previous : nil
             state.source = scroll
             state.previous = .some(value)
             if let old {
-                if old != value { action(old, value, scroll) }
+                if old != value {
+                    #if ENCORE_AG_PERF
+                    AGMetric.geometryChanges.count()
+                    #endif
+                    action(old, value, scroll)
+                }
             } else if deliverInitial {
                 // The scroll view can already have its final size when
                 // the background probe first enters the window.
