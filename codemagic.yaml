@@ -4,7 +4,8 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 50
     environment:
-      xcode: "27.2"
+      # Match the 0.6.8 package SDK used for generated FoundationModels declarations.
+      xcode: "27.0"
     scripts:
       - name: Check branch and prepare build tools
         script: |
@@ -15,10 +16,13 @@ workflows:
       - name: Build and verify EncoreApps16
         script: bash scripts/ci_ios16.sh build
       - name: Compile and check SwiftUI test clients without a device
-        script: bash scripts/ci_ios16.sh test
+        script: |
+          set -o pipefail
+          bash scripts/ci_ios16.sh test | tee build/mobile/SwiftUI-checks.txt
     artifacts:
       - build/mobile/EncoreApps16.dylib
       - build/mobile/SHA256SUMS
+      - build/mobile/SwiftUI-checks.txt
 
   menu-probe:
     name: Standalone SwiftUI menu probes
