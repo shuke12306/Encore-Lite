@@ -29,6 +29,34 @@ workflows:
       - build/mobile/SHA256SUMS
       - build/mobile/SwiftUI-checks.txt
 
+  ios16-chat-0612:
+    name: 0.6.12 chat performance comparison (iOS 16)
+    instance_type: mac_mini_m2
+    max_build_duration: 24
+    environment:
+      xcode: "27.3"
+      vars:
+        ENCORE_CHAT_0612: "1"
+    scripts:
+      - name: Pin upstream and check the meter
+        script: |
+          set -eo pipefail
+          test "$CM_BRANCH" = "integration/ios16-181-161"
+          bash diagnostics/ag-performance/pair.sh prepare
+          xcrun clang -std=c11 -Wall -Wextra -Werror diagnostics/chat-performance/check.c -o build/check-chat
+          build/check-chat
+      - name: Prepare iOS 16 declarations
+        script: bash diagnostics/ag-performance/pair.sh baseline
+      - name: Build and verify the daily B library and position delivery
+        script: bash diagnostics/ag-performance/pair.sh Candidate
+      - name: Rebuild with the same numeric meter as 0.6.9
+        script: |
+          set -eo pipefail
+          python3 diagnostics/chat-performance/instrument.py build/pair-src
+          bash diagnostics/ag-performance/pair.sh Diagnostic
+    artifacts:
+      - build/pair-out/*
+
   ios16-chat-perf:
     name: B with bounded chat rendering diagnostics (iOS 16)
     instance_type: mac_mini_m2

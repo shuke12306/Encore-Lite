@@ -1,4 +1,4 @@
-"""Apply numeric counters to a disposable checkout of the pinned 0.6.9 B build."""
+"""Apply numeric counters to a disposable checkout of the pinned B build."""
 import hashlib
 from pathlib import Path
 import re
@@ -9,7 +9,8 @@ import sys
 root = Path(sys.argv[1]).resolve()
 src = Path(__file__).resolve().parent
 assert (root / 'shims').is_dir()
-assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip() == '83d7190e1152741409eb5e281f63abceb79ee239'
+assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip() in {
+    '83d7190e1152741409eb5e281f63abceb79ee239', '0e5d4c72e355518f6ed4ed6cc52ce3edb7206c33'}
 def change(name, edits, prefix=''):
     path = root / 'shims' / name
     text = path.read_text()

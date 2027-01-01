@@ -5,6 +5,7 @@ root="$PWD"
 out="$root/build/pair-out"
 fixture="$root/diagnostics/ag-performance"
 rev=83d7190e1152741409eb5e281f63abceb79ee239
+if [[ "${ENCORE_CHAT_0612:-0}" == 1 ]]; then rev=0e5d4c72e355518f6ed4ed6cc52ce3edb7206c33; fi
 file=shims/missing/swiftui/Scrolling.swift
 if [[ "$1" == prepare ]]; then
     mkdir -p "$out"
@@ -37,6 +38,8 @@ Path('build/DeliveryTest.swift').write_text('import SwiftUI\nimport Foundation\n
 PY
     xcrun swiftc -parse-as-library build/DeliveryTest.swift -o build/check-delivery
     build/check-delivery
+elif [[ "$1" == Diagnostic && "${ENCORE_CHAT_0612:-0}" == 1 ]]; then
+    test -f shims/mobile/ChatMeter.m
 else
     test "$1" == Upstream
     git diff --quiet
@@ -46,7 +49,19 @@ bash scripts/ci_ios16.sh build
 bash scripts/ci_ios16.sh test | tee "$out/$1.clients"
 cp build/mobile/EncoreApps16.dylib "$out/$1.dylib"
 LC_ALL=C sort build/ci-ios16/exports > "build/$1.exports"
-if [[ "$1" == Candidate ]]; then
+if [[ "${ENCORE_CHAT_0612:-0}" == 1 ]]; then
+    if [[ "$1" == Candidate ]]; then
+        if grep -aFq 'encore-chat-v3-' "$out/Candidate.dylib"; then exit 1; fi
+    elif [[ "$1" == Diagnostic ]]; then
+        cmp build/Candidate.exports build/Diagnostic.exports
+        grep -aFq 'encore-chat-v3-' "$out/Diagnostic.dylib"
+        grep -aFq 'com.openai.chat' "$out/Diagnostic.dylib"
+        if grep -E 'encoreCP(Count|Begin|End)|EncoreChatMeterV3' build/Diagnostic.exports; then exit 1; fi
+        cd "$out"
+        echo "$rev" > upstream.rev
+        shasum -a 256 Candidate.dylib Diagnostic.dylib > SHA256SUMS
+    fi
+elif [[ "$1" == Candidate ]]; then
     cmp build/Upstream.exports build/Candidate.exports
     cd "$out"
     shasum -a 256 Upstream.dylib Candidate.dylib > SHA256SUMS
