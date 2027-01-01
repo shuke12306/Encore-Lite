@@ -24,6 +24,12 @@ scroll = (root / 'shims/missing/swiftui/Scrolling.swift').read_bytes()
 assert hashlib.sha1(b'blob ' + str(len(scroll)).encode() + b'\0' + scroll).hexdigest() == '562f2268b3dfa9beef8d24f9bb4903e0cb34660f'
 for name in ('Stats.h', 'ChatMeter.m'):
     shutil.copyfile(src / name, root / 'shims/mobile' / name)
+if sys.argv[2:] == ['--focus']:
+    for name in ('FocusMeter.inc', 'FocusClock.h'):
+        shutil.copyfile(src / name, root / 'shims/mobile' / name)
+    change('mobile/ChatMeter.m', [], '#define ENCORE_CHAT_FOCUS 1\n')
+elif sys.argv[2:]:
+    raise SystemExit('expected --focus or no extra argument')
 slots = re.findall(r'M\((\w+)\)', (src / 'Stats.h').read_text())
 assert len(set(slots)) == len(slots) == 20
 prefix = '''

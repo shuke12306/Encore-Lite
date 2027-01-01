@@ -29,6 +29,45 @@ workflows:
       - build/mobile/SHA256SUMS
       - build/mobile/SwiftUI-checks.txt
 
+  ios16-chat-focus:
+    name: ChatGPT composer timing on 0.6.12
+    instance_type: mac_mini_m2
+    max_build_duration: 17
+    environment:
+      xcode: "27.3"
+      vars:
+        ENCORE_CHAT_0612: "1"
+    scripts:
+      - name: Check numeric timing and prepare the pinned library
+        script: |
+          set -eo pipefail
+          test "$CM_BRANCH" = "integration/ios16-181-161"
+          bash diagnostics/ag-performance/pair.sh prepare
+          for test in check check_focus; do
+            xcrun clang -std=c11 -Wall -Wextra -Werror diagnostics/chat-performance/$test.c -o build/$test
+            build/$test
+          done
+          git -C build/pair-src apply "$PWD/diagnostics/ag-performance/scroll.patch"
+          python3 diagnostics/chat-performance/instrument.py build/pair-src --focus
+      - name: Prepare iOS 16 declarations
+        script: bash diagnostics/ag-performance/pair.sh baseline
+      - name: Build, verify and check the clients
+        script: |
+          set -eo pipefail
+          cd build/pair-src
+          bash scripts/ci_ios16.sh build
+          grep -aFq 'encore-chat-focus-%u.csv' build/mobile/EncoreApps16.dylib
+          grep -aFq 'encore-chat-focus-perf-' build/mobile/EncoreApps16.dylib
+          if grep -E 'encoreCP(Count|Begin|End)|EncoreChatMeterV3|EncoreComposerTiming' build/ci-ios16/exports; then exit 1; fi
+          bash scripts/ci_ios16.sh test | tee ../pair-out/Clients.txt
+          git rev-parse HEAD > ../pair-out/upstream.rev
+          git hash-object shims/missing/swiftui/Scrolling.swift > ../pair-out/B.source
+          cp build/mobile/EncoreApps16.dylib ../pair-out/
+          cd ../pair-out
+          shasum -a 256 EncoreApps16.dylib > SHA256SUMS
+    artifacts:
+      - build/pair-out/*
+
   ios16-chat-0612:
     name: 0.6.12 chat performance comparison (iOS 16)
     instance_type: mac_mini_m2

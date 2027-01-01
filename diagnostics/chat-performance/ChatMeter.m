@@ -142,12 +142,19 @@ static void save(Row r, NSString *file) {
     });
 }
 
+#ifdef ENCORE_CHAT_FOCUS
+#include "FocusMeter.inc"
+#endif
+
 static void finishBin(uint64_t now, unsigned end) {
     if (!live) return;
     if (expired(now-origin)) end=2;
     if (heat >= NSProcessInfoThermalStateSerious) end=3;
     if (!end && now-boundary < cp_binMs*1000u) return;
     if (end) {
+#ifdef ENCORE_CHAT_FOCUS
+        focusStop(end);
+#endif
         live=false;
         atomic_store_explicit(&collecting,false,memory_order_relaxed);
         [chatDisplayLink invalidate];
@@ -182,6 +189,9 @@ static void ping(uint32_t ticket) {
             uint64_t now=micros();
             pingStats(&stats,sat(now-sent));
             sampleHeat();
+#ifdef ENCORE_CHAT_FOCUS
+            if (heat < NSProcessInfoThermalStateSerious) focusPoll();
+#endif
             if (heat < NSProcessInfoThermalStateSerious) motion(now);
             probeUs+=sat(micros()-now);
             finishBin(micros(),0);
@@ -207,7 +217,11 @@ static void beginRun(void) {
     if (live || run>=cp_maxRuns || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
     ++run;
     path=[NSTemporaryDirectory() stringByAppendingPathComponent:
+#ifdef ENCORE_CHAT_FOCUS
+        [NSString stringWithFormat:@"encore-chat-focus-perf-%u.csv",run]];
+#else
         [NSString stringWithFormat:@"encore-chat-v3-%u.csv",run]];
+#endif
     stats=(Histogram){0};
     old=(Geometry){0};
     previous=nextScan=nextSample=0;
@@ -219,6 +233,9 @@ static void beginRun(void) {
     for (unsigned i=0; i<cp_count; i++) atomic_store_explicit(&totals[i],0,memory_order_relaxed);
     live=true;
     if (heat>=NSProcessInfoThermalStateSerious) { finishBin(micros(),3); return; }
+#ifdef ENCORE_CHAT_FOCUS
+    focusStart();
+#endif
     atomic_store_explicit(&collecting,true,memory_order_relaxed);
     chatDisplayLink=[CADisplayLink displayLinkWithTarget:[EncoreChatMeterV3 new] selector:@selector(tick:)];
     [chatDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -228,6 +245,9 @@ __attribute__((constructor))
 static void initChatMeter(void) {
     dispatch_async(dispatch_get_main_queue(),^{
         if (!permitted(NSBundle.mainBundle.bundleIdentifier.UTF8String)) return;
+#ifdef ENCORE_CHAT_FOCUS
+        if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.openai.chat"]) return;
+#endif
         writer=dispatch_queue_create("encore.chat.performance",
             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
         NSNotificationCenter *nc=NSNotificationCenter.defaultCenter;
