@@ -2,25 +2,27 @@
 #include <assert.h>
 #include <stdio.h>
 int main(void) {
-    assert(focusMaySettle(2048,80));
-    assert(focusMaySettle(2048|1|4|32|128,80));
-    assert(!focusMaySettle(0,80));
-    assert(!focusMaySettle(2048,57));
-    assert(!focusMaySettle(2048,133));
-    unsigned exclusions[]={64,512,1024,4096};
-    for (unsigned i=0; i<4; i++) assert(!focusMaySettle(2048|exclusions[i],80));
-    unsigned route = routeDirect|routeLower|routeMarked|routeAttached|routeInteractive|routeEditable;
-    assert(focusAllowsTap(route,95000,4));
-    assert(focusAllowsTap((route^routeDirect)|routeHost,320000,64));
-    for (unsigned bit=1; bit<=routeAttached; bit*=2)
-        if (route & bit) assert(!focusAllowsTap(route^bit,95000,1));
-    assert(!focusAllowsTap(route|routeControl,95000,1));
-    assert(!focusAllowsTap(route,320001,1));
-    assert(!focusAllowsTap(route,100000,65));
+    // Three samples from the same static SwiftUI placeholder. Hidden
+    // ancestors must not erase an otherwise eligible editor from the census.
+    unsigned observed=surveyHost|surveyInput|surveyCovers|surveyEditable|surveyCapable;
+    assert(focusCoveredTarget(observed,1));
+    for (unsigned bit=1;bit<=surveyExhausted;bit*=2) {
+        if (observed & bit) assert(!focusCoveredTarget(observed^bit,1));
+        if ((surveyList|surveyControl|surveyActive|surveyExhausted)&bit)
+            assert(!focusCoveredTarget(observed|bit,1));
+    }
+    assert(!focusCoveredTarget(observed,0) && !focusCoveredTarget(observed,2));
+    assert(!focusCoveredTarget(surveyHost,1));
+    assert(focusMatchesBox(.75,48,.82));
+    assert(!focusMatchesBox(.29,48,.82) && !focusMatchesBox(.75,8,.82));
+    assert(!focusMatchesBox(.82,180,.82) && !focusMatchesBox(.75,48,.45));
+    assert(focusShortTap(65000,1));
+    assert(!focusShortTap(340000,1) && !focusShortTap(65000,72));
     for (unsigned f=0; f<8; f++)
-        assert(focusCanRetry(f&1,f&2,f&4,450000)==(f==1));
-    assert(!focusCanRetry(true,false,false,449999));
-    assert(!focusCanRetry(true,false,false,950001));
+        assert(focusCanRetry(f&1,f&2,f&4,focusWaitMs*1000)==(f==1));
+    assert(!focusCanRetry(true,false,false,focusWaitMs*1000-1));
+    assert(!focusCanRetry(true,false,false,850001));
+    unsigned route = routeDirect|routeLower|routeMarked|routeAttached|routeInteractive|routeEditable;
     FocusClock c = {0};
     assert(!focusAppend(&c,0,kContact,0,0));
     assert(focusAppend(&c,0,kStart,0,0));

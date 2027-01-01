@@ -8,9 +8,9 @@ enum {
     kStart=1, kWindow, kContact, kCovered, kBegin, kEnd,
     kWillShow, kDidShow, kWillHide, kDidHide, kFrame, kPoll,
     kReplacement, kStop, kUnresolved, kLift, kRetry, kResult, kSkip, kTarget,
-    kSurveyDown, kSurveySoon, kSurveyLate, kSettle, kExit, kMounted
+    kSurveyDown, kSurveySoon, kSurveyLate, kSettle, kExit, kMounted, kPath, kConfirmed
 };
-enum { focusMax=160, focusLifetimeMs=120000, focusWaitMs=450 };
+enum { focusMax=160, focusLifetimeMs=120000, focusWaitMs=320 };
 enum {
     routeDirect=1, routeHost=2, routeControl=4, routeMarked=8,
     routeInteractive=16, routeEditable=32, routeLower=64, routeAttached=128
@@ -21,19 +21,26 @@ enum {
 static inline bool focusShortTap(uint64_t durationUs, double travelSquared) {
     return durationUs <= 320000 && travelSquared >= 0 && travelSquared <= 64;
 }
-// No control or transcript cell, only the lower editor row inside a SwiftUI host.
-static inline bool focusMaySettle(unsigned traits, double fromBottom) {
-    return (traits & 2048u) && !(traits & (512u|1024u|64u|4096u)) &&
-        fromBottom >= 58 && fromBottom <= 132;
+// The Codex placeholder and the editor under it are distinct views. Never
+// infer a target by OR-ing traits from different controls. Require a unique
+// attached editor with identical identity at all three samples.
+enum {
+    surveyInput=4, surveyVisible=8, surveyCovers=16, surveyEditable=32,
+    surveyActive=64, surveyCapable=128, surveyControl=512, surveyList=1024,
+    surveyHost=2048, surveyExhausted=4096
+};
+static inline bool focusCoveredTarget(unsigned traits, unsigned overlaps) {
+    unsigned required=surveyHost|surveyCovers|surveyInput|surveyEditable|surveyCapable;
+    unsigned excluded=surveyControl|surveyList|surveyActive|surveyExhausted;
+    return overlaps==1 && (traits & required)==required && !(traits & excluded);
 }
-static inline bool focusAllowsTap(unsigned route, uint64_t durationUs, double travelSquared) {
-    const unsigned required=routeMarked|routeEditable|routeInteractive|routeLower|routeAttached;
-    return (route & required)==required && !(route & routeControl) &&
-        (route & (routeDirect|routeHost)) && focusShortTap(durationUs,travelSquared);
+static inline bool focusMatchesBox(double widthRatio, double height, double midYRatio) {
+    return widthRatio>=0.30 && widthRatio<=1.01 && height>=12 && height<=100 &&
+        midYRatio>=0.64 && midYRatio<=1.0;
 }
 static inline bool focusCanRetry(bool same, bool canceled, bool busy, uint64_t elapsedUs) {
     return same && !canceled && !busy &&
-        elapsedUs >= (uint64_t)focusWaitMs*1000 && elapsedUs <= 950000;
+        elapsedUs >= (uint64_t)focusWaitMs*1000 && elapsedUs <= 850000;
 }
 typedef struct {
     uint32_t at, kind, flags, value;
@@ -46,7 +53,7 @@ typedef struct {
 
 static inline bool focusAppend(FocusClock *c, uint32_t at, unsigned kind,
                                unsigned flags, unsigned value) {
-    if (c->done || c->count >= focusMax || kind < kStart || kind > kMounted ||
+    if (c->done || c->count >= focusMax || kind < kStart || kind > kConfirmed ||
         (c->count == 0) != (kind == kStart) || flags > 255 || value > 10000) return false;
     if (c->count) {
         const FocusRow last = c->rows[c->count-1];

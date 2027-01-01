@@ -1,4 +1,4 @@
-// Opt-in iOS 16 diagnostic. Only an explicitly tapped, marked empty composer
+// Opt-in iOS 16 diagnostic. Only an explicitly tapped, stable empty composer
 // can get one delayed focus request. No text, key events or saved coordinates.
 #if __has_include(<UIKit/UIGestureRecognizerSubclass.h>)
 #import <UIKit/UIGestureRecognizerSubclass.h>
@@ -13,7 +13,7 @@ __attribute__((visibility("hidden")))
 __attribute__((visibility("hidden")))
 @interface EncoreComposerTiming : NSObject
 @property(nonatomic, strong) EncoreTapTiming *probe;
-@property(nonatomic, weak) UIView *field, *otherEditor;
+@property(nonatomic, weak) UIView *field, *otherEditor, *underTap;
 @property(nonatomic) unsigned generation;
 @property(nonatomic) BOOL seenField, announced, shown;
 @end
@@ -154,30 +154,79 @@ static unsigned focusRoute(UIView *editor, UIView *hit, UIWindow *w) {
     return route;
 }
 
-static BOOL eligibleForRetry(UITextView *v, UIView *hit, UIWindow *w) {
-    if (!v || !hit || !w || hit.window!=w || w!=focusWindow() ||
-        !focusAllowsTap(focusRoute(v,hit,w),0,0) || !visiblePath(hit,w) ||
-        v.isFirstResponder || !v.canBecomeFirstResponder || v.hasText) return NO;
+static UIView *containingHost(UIView *v) {
+    for (;v;v=v.superview)
+        if (strstr(object_getClassName(v),"HostingView")) return v;
+    return nil;
+}
+
+// For the opt-in test only. A transparent backing editor may still accept
+// first responder. Leave visibility, interaction, selection and text alone.
+static unsigned retryBlock(UIView *v, UIView *hit, UIWindow *w, CGPoint point) {
+    if (!v || v.window!=w || !w || w!=focusWindow() || !w.isKeyWindow ||
+        UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return 1;
+    if (!hit || hit.window!=w || !visiblePath(hit,w)) return 2;
+    UIView *host=containingHost(hit);
+    if (!host || ![v isDescendantOfView:host] || !visiblePath(host,w)) return 3;
     UIViewController *top=w.rootViewController;
     while (top.presentedViewController) top=top.presentedViewController;
-    return top.viewIfLoaded && !top.isBeingDismissed && !top.isBeingPresented &&
-        [v isDescendantOfView:top.viewIfLoaded];
+    if (!top.viewIfLoaded || top.isBeingDismissed || top.isBeingPresented ||
+        ![hit isDescendantOfView:top.viewIfLoaded] || ![v isDescendantOfView:top.viewIfLoaded]) return 4;
+    if (!focusEditor(v) || !v.canBecomeFirstResponder || v.isFirstResponder ||
+        ![v conformsToProtocol:@protocol(UIKeyInput)] || [(id<UIKeyInput>)v hasText]) return 5;
+    CGRect r=[v convertRect:v.bounds toView:w];
+    if (!CGRectContainsPoint(r,point) || !focusMatchesBox(CGRectGetWidth(r)/CGRectGetWidth(w.bounds),
+        CGRectGetHeight(r),CGRectGetMidY(r)/CGRectGetHeight(w.bounds))) return 6;
+    for (UIView *parent=v; parent && parent!=host; parent=parent.superview) {
+        if ([parent isKindOfClass:UIScrollView.class]) {
+            UIScrollView *s=(UIScrollView *)parent;
+            if (s.dragging || s.decelerating) return 7;
+        }
+    }
+    if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.openai.chat"] ||
+        ![[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqual:@"1.2026.342"])
+        return 8;
+    return 0;
+}
+
+// Record only categories, not view names, text or user identifiers.
+static unsigned pathTraits(UIView *v, UIView *hit) {
+    if (!v) return 0;
+    unsigned result=[v isKindOfClass:UITextView.class] ? 1u:2u;
+    if (v.hidden) result|=4;
+    if (v.alpha<.05) result|=8;
+    if (!v.userInteractionEnabled) result|=16;
+    for (UIView *p=v.superview;p;p=p.superview) {
+        if (p.hidden) result|=32;
+        if (p.alpha<.05) result|=64;
+        if (!p.userInteractionEnabled) result|=128;
+    }
+    UIView *host=containingHost(hit);
+    if (host && [v isDescendantOfView:host]) result|=256;
+    if (hit && [v isDescendantOfView:hit]) result|=512;
+    if (strstr(object_getClassName(v),"MessageInput")) result|=1024;
+    if (strstr(object_getClassName(v),"Codex")) result|=2048;
+    return result;
 }
 
 // A SwiftUI label may be the only hit before SwiftUI builds a text view.
 // Distinguish a late editor from a disabled, obscured or displaced one. Only
 // aggregate presence bits leave the main queue, never a point or view name.
 typedef struct {
-    unsigned bits,budget,eligible;
-    __unsafe_unretained UITextView *target;
+    unsigned bits,budget,overlaps;
+    __unsafe_unretained UIView *target;
 } FocusSurvey;
 
 static void surveyInputs(UIView *v, UIWindow *w, CGPoint p, FocusSurvey *s, unsigned depth) {
-    if (!s->budget || depth>60) return;
+    if (!s->budget) return;
+    if (depth>60) { s->budget=0; return; }
     s->budget--;
     if ([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) {
-        if ([(id<UITextInputTraits>)v isSecureTextEntry]) return;
         CGRect box=[v convertRect:v.bounds toView:w];
+        if ([(id<UITextInputTraits>)v isSecureTextEntry]) {
+            if (CGRectContainsPoint(box,p)) s->budget=0;
+            return;
+        }
         if (CGRectGetMidY(box)<.55*CGRectGetHeight(w.bounds)) return;
         s->bits |= 4;
         BOOL visible=visiblePath(v,w);
@@ -189,9 +238,9 @@ static void surveyInputs(UIView *v, UIWindow *w, CGPoint p, FocusSurvey *s, unsi
         if (focusEditor(v)) s->bits |= 32;
         if (v.isFirstResponder) s->bits |= 64;
         if (v.canBecomeFirstResponder) s->bits |= 128;
-        if (covers && marked && visible && focusCandidate(v,w) && [v isKindOfClass:UITextView.class]) {
-            s->eligible++;
-            s->target=(UITextView *)v;
+        if (covers) {
+            ++s->overlaps;
+            if (focusEditor(v) && v.canBecomeFirstResponder && !v.isFirstResponder) s->target=v;
         }
         return;
     }
@@ -211,7 +260,7 @@ static unsigned hitTraits(UIView *v) {
     }
     return b;
 }
-static unsigned survey(UIView *hit, UIWindow *w, CGPoint p, unsigned kind, UITextView **found) {
+static unsigned survey(UIView *hit, UIWindow *w, CGPoint p, unsigned kind, UIView **found) {
     FocusSurvey s={.bits=hitTraits(hit),.budget=780};
     UIView *v=lastComposer;
     if (v && v.window==w) {
@@ -220,47 +269,18 @@ static unsigned survey(UIView *hit, UIWindow *w, CGPoint p, unsigned kind, UITex
     }
     surveyInputs(w,w,p,&s,0);
     if (!s.budget) s.bits|=4096;
-    if (found) *found=s.eligible==1 && s.budget ? s.target:nil;
+    if (found) *found=focusCoveredTarget(s.bits,s.overlaps) ? s.target:nil;
     focusRecord(kind,s.bits);
     return s.bits;
 }
 
-static BOOL stillHere(EncoreComposerTiming *owner, unsigned generation, UIView *hit, UIWindow *w) {
-    return live && owner && owner==focusOwner && owner.generation==generation &&
-        !owner.announced && !owner.shown && !owner.otherEditor.isFirstResponder &&
-        hit && w && w==focusWindow() && visiblePath(hit,w) && !owner.field.isFirstResponder;
-}
-static void tryEditorOnce(EncoreComposerTiming *owner, UITextView *v) {
-    owner.generation++;
-    focusRecord(kRetry,0);
-    BOOL accepted=[v becomeFirstResponder];
-    if (focusOwner==owner) focusRecord(kResult,accepted?1:0);
-}
-
-static void settleComposer(UIView *hit, UIWindow *w, UITextView *v) {
-    // Invalidate only the touched host's local layout. No notifications to
-    // simulate an app switch, synthetic taps or input sent to an editor.
-    if (v && v.window==w) {
-        [v invalidateIntrinsicContentSize];
-        [v.superview setNeedsLayout];
-    }
-    for (UIView *parent=hit;parent && parent!=w;parent=parent.superview) {
-        if (strstr(object_getClassName(parent),"HostingView")) {
-            [parent setNeedsUpdateConstraints];
-            [parent setNeedsLayout];
-            break;
-        }
-    }
-}
-
 @interface EncoreTapTiming ()
 @property(nonatomic, weak) UITouch *finger;
-@property(nonatomic, weak) UITextView *candidate;
+@property(nonatomic, weak) UIView *candidate;
 @property(nonatomic, weak) UIView *hit;
 @property(nonatomic) CGPoint down;
 @property(nonatomic) uint64_t start;
-@property(nonatomic) unsigned route, ticket;
-@property(nonatomic) BOOL placeholder;
+@property(nonatomic) unsigned ticket;
 @property(nonatomic) double travelSquared;
 @end
 
@@ -270,7 +290,7 @@ static void settleComposer(UIView *hit, UIWindow *w, UITextView *v) {
 - (void)reset {
     [super reset];
     self.finger=nil; self.candidate=nil; self.hit=nil; self.down=CGPointZero;
-    self.placeholder=NO; self.start=0; self.route=0; self.travelSquared=0;
+    self.start=0; self.travelSquared=0;
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     EncoreComposerTiming *owner=focusOwner;
@@ -307,10 +327,14 @@ static void settleComposer(UIView *hit, UIWindow *w, UITextView *v) {
         if (p.y > .68*CGRectGetHeight(w.bounds) && p.y < CGRectGetHeight(w.bounds)-w.safeAreaInsets.bottom &&
             p.x > .06*CGRectGetWidth(w.bounds) && p.x < .94*CGRectGetWidth(w.bounds)) {
             focusRecord(kUnresolved,route);
-            survey(t.view,w,p,kSurveyDown,NULL);
+            UIView *candidate=nil;
+            survey(t.view,w,p,kSurveyDown,&candidate);
+            self.candidate=candidate;
+            owner.underTap=candidate;
+            focusRecord(kPath,pathTraits(candidate,t.view));
             if (!(route & routeControl) && t.view) {
                 self.start=micros(); self.ticket=owner.generation; self.finger=t;
-                self.hit=t.view; self.down=p; self.placeholder=YES;
+                self.hit=t.view; self.down=p;
                 return;
             }
         }
@@ -319,12 +343,8 @@ static void settleComposer(UIView *hit, UIWindow *w, UITextView *v) {
     }
     focusTrack(editor);
     focusRecord(route & routeDirect ? kContact:kCovered,route);
-    if (![editor isKindOfClass:UITextView.class] || !focusAllowsTap(route,0,0) ||
-        !eligibleForRetry((UITextView *)editor,t.view,w)) {
-        self.state=UIGestureRecognizerStateFailed; return;
-    }
-    self.start=micros(); self.ticket=owner.generation; self.finger=t; self.candidate=(UITextView *)editor;
-    self.hit=t.view; self.down=p; self.route=route;
+    // Direct editor taps keep UIKit's original behavior.
+    self.state=UIGestureRecognizerStateFailed;
 }
 - (void)measure:(UITouch *)touch {
     CGPoint p=[touch locationInView:self.view];
@@ -340,75 +360,56 @@ static void settleComposer(UIView *hit, UIWindow *w, UITextView *v) {
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     UITouch *t=self.finger;
-    if (t && [touches containsObject:t] && (self.candidate || self.placeholder) && self.hit && self.start &&
+    if (t && [touches containsObject:t] && self.hit && self.start &&
         focusOwner && focusOwner.probe==self) {
         [self measure:t];
         uint64_t lifted=micros();
-        if (self.placeholder && t.tapCount==1 && focusShortTap(lifted-self.start,self.travelSquared)) {
+        if (t.tapCount==1 && focusShortTap(lifted-self.start,self.travelSquared))
             [self checkPlaceholder:lifted];
-        } else if (self.candidate && focusAllowsTap(self.route,lifted-self.start,self.travelSquared) && t.tapCount==1) {
-            [self scheduleRetry:lifted];
-        }
     }
     self.state=UIGestureRecognizerStateFailed;
 }
 - (void)checkPlaceholder:(uint64_t)lifted {
-    // Only this transient, bounded check can compare a newly mounted editor
-    // with the original contact. The point is not written to the timeline.
+    // Hold only weak identities. Compare geometry on the main queue during
+    // the short retry window, never store the contact point in a report.
     CGPoint point=self.down;
+    __weak UIView *initial=self.candidate;
     __weak UIView *weakHit=self.hit;
     __weak UIWindow *weakWindow=self.hit.window;
     __weak EncoreComposerTiming *weakOwner=focusOwner;
     unsigned generation=self.ticket;
+    __block BOOL stable=NO;
     focusRecord(kLift,0);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,110*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC), dispatch_get_main_queue(),^{
         EncoreComposerTiming *owner=weakOwner;
         UIWindow *w=weakWindow;
-        UIView *hit=weakHit;
-        if (!live || !owner || focusOwner!=owner || !w || w!=focusWindow()) return;
-        UITextView *late=nil;
-        unsigned traits=survey(hit,w,point,kSurveySoon,&late);
-        if (!stillHere(owner,generation,hit,w) || micros()-lifted>350000 ||
-            !focusMaySettle(traits,CGRectGetMaxY(w.bounds)-w.safeAreaInsets.bottom-point.y)) return;
-        settleComposer(hit,w,late);
-        focusRecord(kSettle,0);
+        if (!live || !owner || focusOwner!=owner || !w || w!=focusWindow() ||
+            owner.generation!=generation) return;
+        UIView *next=nil;
+        survey(weakHit,w,point,kSurveySoon,&next);
+        stable=next && next==initial;
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)focusWaitMs*NSEC_PER_MSEC),
                    dispatch_get_main_queue(),^{
         EncoreComposerTiming *owner=weakOwner;
         UIWindow *w=weakWindow;
-        UIView *hit=weakHit;
         if (!live || !owner || owner!=focusOwner || !w || w!=focusWindow()) return;
-        UITextView *v=nil;
-        unsigned traits=survey(hit,w,point,kSurveyLate,&v);
-        if (!focusCanRetry(v!=nil,!stillHere(owner,generation,hit,w),false,micros()-lifted) ||
-            !focusMaySettle(traits,CGRectGetMaxY(w.bounds)-w.safeAreaInsets.bottom-point.y) ||
-            !eligibleForRetry(v,hit,w)) {
-            focusRecord(kSkip,0); return;
+        if (owner.generation!=generation) { focusRecord(kSkip,9); return; }
+        UIView *v=nil;
+        survey(weakHit,w,point,kSurveyLate,&v);
+        BOOL busy=owner.announced || owner.shown || owner.otherEditor.isFirstResponder ||
+            owner.field.isFirstResponder || v.isFirstResponder;
+        BOOL same=stable && initial && initial==v;
+        if (!focusCanRetry(same,owner.generation!=generation,busy,micros()-lifted)) {
+            focusRecord(kSkip,!same ? 10 : busy ? 11 : 12); return;
         }
+        unsigned block=retryBlock(v,weakHit,w,point);
+        if (block) { focusRecord(kSkip,block); return; }
         focusTrack(v);
-        tryEditorOnce(owner,v);
-    });
-}
-- (void)scheduleRetry:(uint64_t)lifted {
-    __weak UITextView *weakField=self.candidate;
-    __weak UIView *weakHit=self.hit;
-    __weak UIWindow *weakWindow=weakField.window;
-    __weak EncoreComposerTiming *weakOwner=focusOwner;
-    unsigned generation=self.ticket;
-    focusRecord(kLift,1);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)focusWaitMs*NSEC_PER_MSEC),
-                   dispatch_get_main_queue(),^{
-        EncoreComposerTiming *owner=weakOwner;
-        UITextView *v=weakField;
-        if (!owner || !live || owner!=focusOwner) return;
-        BOOL busy=owner.announced || owner.shown || v.isFirstResponder || owner.otherEditor ||
-            UIApplication.sharedApplication.applicationState!=UIApplicationStateActive;
-        if (!focusCanRetry(v && owner.field==v, owner.generation!=generation, busy, micros()-lifted) ||
-            !eligibleForRetry(v,weakHit,weakWindow)) {
-            focusRecord(kSkip,0); return;
-        }
-        tryEditorOnce(owner,v);
+        owner.generation++;
+        focusRecord(kRetry,0);
+        BOOL accepted=[v becomeFirstResponder];
+        if (focusOwner==owner) focusRecord(kResult,accepted?1:0);
     });
 }
 @end
@@ -426,6 +427,7 @@ static void settleComposer(UIView *hit, UIWindow *w, UITextView *v) {
         self.otherEditor=v;
         focusTrack(v);
         focusRecord(kBegin,0);
+        focusRecord(kConfirmed,self.underTap ? (self.underTap==v?1:2):0);
         focusRecord(kTarget,focusRoute(v,v,v.window));
     } else if (v) {
         self.otherEditor=v;
