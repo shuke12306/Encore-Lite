@@ -153,7 +153,7 @@ static void finishBin(uint64_t now, unsigned end) {
     if (!end && now-boundary < cp_binMs*1000u) return;
     if (end) {
 #ifdef ENCORE_CHAT_FOCUS
-        focusStop(end);
+        focusWindDown(end);
 #endif
         live=false;
         atomic_store_explicit(&collecting,false,memory_order_relaxed);
@@ -215,6 +215,9 @@ __attribute__((visibility("hidden")))
 
 static void beginRun(void) {
     if (live || run>=cp_maxRuns || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) return;
+#ifdef ENCORE_CHAT_FOCUS
+    if (focusOwner) focusStop(1);
+#endif
     ++run;
     path=[NSTemporaryDirectory() stringByAppendingPathComponent:
 #ifdef ENCORE_CHAT_FOCUS

@@ -2,6 +2,13 @@
 #include <assert.h>
 #include <stdio.h>
 int main(void) {
+    assert(focusMaySettle(2048,80));
+    assert(focusMaySettle(2048|1|4|32|128,80));
+    assert(!focusMaySettle(0,80));
+    assert(!focusMaySettle(2048,57));
+    assert(!focusMaySettle(2048,133));
+    unsigned exclusions[]={64,512,1024,4096};
+    for (unsigned i=0; i<4; i++) assert(!focusMaySettle(2048|exclusions[i],80));
     unsigned route = routeDirect|routeLower|routeMarked|routeAttached|routeInteractive|routeEditable;
     assert(focusAllowsTap(route,95000,4));
     assert(focusAllowsTap((route^routeDirect)|routeHost,320000,64));
