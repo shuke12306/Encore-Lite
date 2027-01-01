@@ -7,9 +7,26 @@
 enum {
     kStart=1, kWindow, kContact, kCovered, kBegin, kEnd,
     kWillShow, kDidShow, kWillHide, kDidHide, kFrame, kPoll,
-    kReplacement, kStop
+    kReplacement, kStop, kUnresolved, kLift, kRetry, kResult, kSkip, kTarget
 };
-enum { focusMax=160, focusLifetimeMs=120000 };
+enum { focusMax=160, focusLifetimeMs=120000, focusWaitMs=450 };
+enum {
+    routeDirect=1, routeHost=2, routeControl=4, routeMarked=8,
+    routeInteractive=16, routeEditable=32, routeLower=64, routeAttached=128
+};
+
+// Only a short, stationary, single-finger tap in the app's own message editor.
+// No synthetic typing, no repeated activation, never move another editor's focus.
+static inline bool focusAllowsTap(unsigned route, uint64_t durationUs, double travelSquared) {
+    const unsigned required=routeMarked|routeEditable|routeInteractive|routeLower|routeAttached;
+    return (route & required)==required && !(route & routeControl) &&
+        (route & (routeDirect|routeHost)) && durationUs <= 320000 &&
+        travelSquared >= 0 && travelSquared <= 64;
+}
+static inline bool focusCanRetry(bool same, bool canceled, bool busy, uint64_t elapsedUs) {
+    return same && !canceled && !busy &&
+        elapsedUs >= (uint64_t)focusWaitMs*1000 && elapsedUs <= 950000;
+}
 typedef struct {
     uint32_t at, kind, flags, value;
 } FocusRow;
@@ -21,7 +38,7 @@ typedef struct {
 
 static inline bool focusAppend(FocusClock *c, uint32_t at, unsigned kind,
                                unsigned flags, unsigned value) {
-    if (c->done || c->count >= focusMax || kind < kStart || kind > kStop ||
+    if (c->done || c->count >= focusMax || kind < kStart || kind > kTarget ||
         (c->count == 0) != (kind == kStart) || flags > 255 || value > 10000) return false;
     if (c->count) {
         const FocusRow last = c->rows[c->count-1];

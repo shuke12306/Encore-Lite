@@ -28,6 +28,13 @@ if sys.argv[2:] == ['--focus']:
     for name in ('FocusMeter.inc', 'FocusClock.h'):
         shutil.copyfile(src / name, root / 'shims/mobile' / name)
     change('mobile/ChatMeter.m', [], '#define ENCORE_CHAT_FOCUS 1\n')
+    # Reuse the same representable classification as the upstream sizing fix.
+    change('subviews/RepresentableTracking.swift', [
+        ('            originalUpdate(uiView, context: context)', """            originalUpdate(uiView, context: context)
+            if original.size != nil && isFitted(Self.self) {
+                cpComposer(Unmanaged.passUnretained(uiView).toOpaque())
+            }""")
+    ], '@_silgen_name("encoreCPComposer") private func cpComposer(_ view: UnsafeMutableRawPointer)\n')
 elif sys.argv[2:]:
     raise SystemExit('expected --focus or no extra argument')
 slots = re.findall(r'M\((\w+)\)', (src / 'Stats.h').read_text())

@@ -1,12 +1,20 @@
-// Included only in the opt-in iOS 16 ChatGPT focus experiment. Observe when
-// the composer receives focus and when UIKit presents the keyboard. Never
-// change responders, cancel a touch, invoke a target, or read editor content.
+// Opt-in iOS 16 diagnostic. Only an explicitly tapped, marked empty composer
+// can get one delayed focus request. No text, key events or saved coordinates.
+#if __has_include(<UIKit/UIGestureRecognizerSubclass.h>)
+#import <UIKit/UIGestureRecognizerSubclass.h>
+#endif
+#import <objc/runtime.h>
+
+__attribute__((visibility("hidden")))
+@interface EncoreTapTiming : UIGestureRecognizer
+@end
 #include "FocusClock.h"
 
 __attribute__((visibility("hidden")))
-@interface EncoreComposerTiming : NSObject <UIGestureRecognizerDelegate>
-@property(nonatomic, strong) UITapGestureRecognizer *probe;
-@property(nonatomic, weak) UIView *field;
+@interface EncoreComposerTiming : NSObject
+@property(nonatomic, strong) EncoreTapTiming *probe;
+@property(nonatomic, weak) UIView *field, *otherEditor;
+@property(nonatomic) unsigned generation;
 @property(nonatomic) BOOL seenField, announced, shown;
 @end
 static EncoreComposerTiming *focusOwner;
@@ -90,47 +98,207 @@ static void focusTrack(UIView *editor) {
     focusOwner.field=editor;
 }
 
-@implementation EncoreComposerTiming
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldReceiveTouch:(UITouch *)touch {
-    // Never recognize anything. Observe initial contact only before the
-    // software keyboard appears, never key presses or successive typing.
-    if (self != focusOwner || !live || self.shown || touch.type != UITouchTypeDirect ||
-        touch.phase != UITouchPhaseBegan || !touch.window.isKeyWindow ||
-        touch.window != g.view || touch.window.windowLevel != UIWindowLevelNormal) return NO;
-    UIWindow *w = touch.window;
-    CGPoint p = [touch locationInView:w];
-    if (p.y < CGRectGetHeight(w.bounds)*0.38) return NO;
-    for (UIView *v=touch.view; v; v=v.superview) {
-        if ([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) {
-            if (focusCandidate(v,w)) {
-                focusTrack(v);
-                focusRecord(kContact,0);
-            }
-            return NO;
-        }
-        if ([v isKindOfClass:UIControl.class]) return NO;
-    }
-    unsigned budget = 250;
-    UIView *v=focusBelow(w,w,p,&budget,0);
-    if (v) {
-        focusTrack(v);
-        focusRecord(kCovered,0);
-    }
-    return NO;
+// Use a non-recognizing observer. It fails on lift and cannot prevent or be
+// prevented by another gesture. A point exists only for the lifetime of a tap.
+static char composerKey;
+static __weak UIView *lastComposer;
+__attribute__((visibility("hidden")))
+void encoreCPComposer(void *ptr) {
+    if (!NSThread.isMainThread || !ptr) return;
+    static dispatch_once_t once;
+    static BOOL allowed;
+    dispatch_once(&once,^{ allowed = [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.openai.chat"]; });
+    if (!allowed) return;
+    UIView *v=(__bridge UIView *)ptr;
+    if (lastComposer == v) return;
+    lastComposer=v;
+    objc_setAssociatedObject(v,&composerKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+
+static bool isMarked(UIView *v) {
+    for (;v;v=v.superview) if (objc_getAssociatedObject(v,&composerKey)) return true;
+    return false;
+}
+static bool visiblePath(UIView *v, UIWindow *w) {
+    if (!w || v.window != w || !w.isKeyWindow) return false;
+    for (;v;v=v.superview) {
+        if (v.hidden || v.alpha < 0.05 || !v.userInteractionEnabled) return false;
+        if ([v isKindOfClass:UIScrollView.class]) {
+            UIScrollView *s=(UIScrollView *)v;
+            if (s.dragging || s.decelerating) return false;
+        }
+    }
+    return true;
+}
+
+static unsigned focusRoute(UIView *editor, UIView *hit, UIWindow *w) {
+    unsigned route=0;
+    if (editor && (editor==hit || [hit isDescendantOfView:editor])) route |= routeDirect;
+    else if (hit && [editor isDescendantOfView:hit]) route |= routeHost;
+    for (UIView *v=hit; v && v!=editor; v=v.superview) {
+        if ([v isKindOfClass:UIControl.class]) { route |= routeControl; break; }
+    }
+    if (!editor) return route;
+    if (isMarked(editor)) route |= routeMarked;
+    if (visiblePath(editor,w)) route |= routeInteractive;
+    if (focusEditor(editor)) route |= routeEditable;
+    if (w && editor.window==w && w.isKeyWindow && !w.hidden) route |= routeAttached;
+    if (w && focusCandidate(editor,w)) {
+        CGRect r=[editor convertRect:editor.bounds toView:w];
+        if (CGRectGetMidY(r) > .64*CGRectGetHeight(w.bounds) && CGRectGetHeight(r) <= 100)
+            route |= routeLower;
+    }
+    return route;
+}
+
+static BOOL eligibleForRetry(UITextView *v, UIView *hit, UIWindow *w) {
+    if (!v || !hit || !w || hit.window!=w || w!=focusWindow() ||
+        !focusAllowsTap(focusRoute(v,hit,w),0,0) || !visiblePath(hit,w) ||
+        v.isFirstResponder || !v.canBecomeFirstResponder || v.hasText) return NO;
+    UIViewController *top=w.rootViewController;
+    while (top.presentedViewController) top=top.presentedViewController;
+    return top.viewIfLoaded && !top.isBeingDismissed && !top.isBeingPresented &&
+        [v isDescendantOfView:top.viewIfLoaded];
+}
+
+@interface EncoreTapTiming ()
+@property(nonatomic, weak) UITouch *finger;
+@property(nonatomic, weak) UITextView *candidate;
+@property(nonatomic, weak) UIView *hit;
+@property(nonatomic) CGPoint down;
+@property(nonatomic) uint64_t start;
+@property(nonatomic) unsigned route, ticket;
+@property(nonatomic) double travelSquared;
+@end
+
+@implementation EncoreTapTiming
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
+- (void)reset {
+    [super reset];
+    self.finger=nil; self.candidate=nil; self.hit=nil; self.down=CGPointZero;
+    self.start=0; self.route=0; self.travelSquared=0;
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    EncoreComposerTiming *owner=focusOwner;
+    if (owner && owner.probe==self) owner.generation++;
+    UITouch *t=touches.anyObject;
+    UIWindow *w=t.window;
+    if (!owner || owner.probe!=self || !live || owner.shown || owner.announced ||
+        self.start || touches.count!=1 || t.type!=UITouchTypeDirect ||
+        !w || w!=self.view || !w.isKeyWindow || w.windowLevel!=UIWindowLevelNormal) {
+        self.state=UIGestureRecognizerStateFailed;
+        return;
+    }
+    CGPoint p=[t locationInView:w];
+    if (p.y < CGRectGetHeight(w.bounds)*.55) { self.state=UIGestureRecognizerStateFailed; return; }
+    UIView *editor=nil;
+    for (UIView *v=t.view;v;v=v.superview) {
+        if ([v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) {
+            if ([(id<UITextInputTraits>)v isSecureTextEntry]) {
+                self.state=UIGestureRecognizerStateFailed; return;
+            }
+            editor=v;
+            break;
+        }
+    }
+    if (!editor) {
+        unsigned budget=96;
+        UIView *recent=lastComposer;
+        if (recent && recent.window==w) editor=focusBelow(recent,w,p,&budget,0);
+        budget=550;
+        if (!editor) editor=focusBelow(w,w,p,&budget,0);
+    }
+    unsigned route=focusRoute(editor,t.view,w);
+    if (!editor) {
+        // Includes a possible host with no visible native input yet. Diagnostic
+        // only. Do not equate the lower area with an editor or attempt focus.
+        if (p.y > .68*CGRectGetHeight(w.bounds) && p.y < CGRectGetHeight(w.bounds)-w.safeAreaInsets.bottom &&
+            p.x > .06*CGRectGetWidth(w.bounds) && p.x < .94*CGRectGetWidth(w.bounds))
+            focusRecord(kUnresolved,route);
+        self.state=UIGestureRecognizerStateFailed;
+        return;
+    }
+    focusTrack(editor);
+    focusRecord(route & routeDirect ? kContact:kCovered,route);
+    if (![editor isKindOfClass:UITextView.class] || !focusAllowsTap(route,0,0) ||
+        !eligibleForRetry((UITextView *)editor,t.view,w)) {
+        self.state=UIGestureRecognizerStateFailed; return;
+    }
+    self.start=micros(); self.ticket=owner.generation; self.finger=t; self.candidate=(UITextView *)editor;
+    self.hit=t.view; self.down=p; self.route=route;
+}
+- (void)measure:(UITouch *)touch {
+    CGPoint p=[touch locationInView:self.view];
+    double x=p.x-self.down.x,y=p.y-self.down.y;
+    self.travelSquared=fmax(self.travelSquared,x*x+y*y);
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (self.finger) [self measure:self.finger];
+    if (self.travelSquared>64) self.state=UIGestureRecognizerStateFailed;
+}
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    self.state=UIGestureRecognizerStateFailed;
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *t=self.finger;
+    if (t && [touches containsObject:t] && self.candidate && self.hit && self.start &&
+        focusOwner && focusOwner.probe==self) {
+        [self measure:t];
+        uint64_t lifted=micros();
+        if (focusAllowsTap(self.route,lifted-self.start,self.travelSquared) && t.tapCount==1) {
+            [self scheduleRetry:lifted];
+        }
+    }
+    self.state=UIGestureRecognizerStateFailed;
+}
+- (void)scheduleRetry:(uint64_t)lifted {
+    __weak UITextView *weakField=self.candidate;
+    __weak UIView *weakHit=self.hit;
+    __weak UIWindow *weakWindow=weakField.window;
+    __weak EncoreComposerTiming *weakOwner=focusOwner;
+    unsigned generation=self.ticket;
+    focusRecord(kLift,1);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)focusWaitMs*NSEC_PER_MSEC),
+                   dispatch_get_main_queue(),^{
+        EncoreComposerTiming *owner=weakOwner;
+        UITextView *v=weakField;
+        if (!owner || !live || owner!=focusOwner) return;
+        BOOL busy=owner.announced || owner.shown || v.isFirstResponder || owner.otherEditor ||
+            UIApplication.sharedApplication.applicationState!=UIApplicationStateActive;
+        if (!focusCanRetry(v && owner.field==v, owner.generation!=generation, busy, micros()-lifted) ||
+            !eligibleForRetry(v,weakHit,weakWindow)) {
+            focusRecord(kSkip,0); return;
+        }
+        owner.generation++;
+        focusRecord(kRetry,0);
+        BOOL accepted=[v becomeFirstResponder];
+        if (focusOwner==owner) focusRecord(kResult,accepted?1:0);
+    });
+}
+@end
+
+@implementation EncoreComposerTiming
 - (void)edit:(NSNotification *)n {
     if (!NSThread.isMainThread || self != focusOwner || !live) return;
     UIView *v=n.object;
+    self.generation++;
     if ([n.name isEqualToString:UITextViewTextDidEndEditingNotification] ||
         [n.name isEqualToString:UITextFieldTextDidEndEditingNotification]) {
+        if (v && v == self.otherEditor) self.otherEditor=nil;
         if (v && v == self.field) focusRecord(kEnd,0);
     } else if (focusCandidate(v,focusWindow())) {
+        self.otherEditor=v;
         focusTrack(v);
         focusRecord(kBegin,0);
+        focusRecord(kTarget,focusRoute(v,v,v.window));
+    } else if (v) {
+        self.otherEditor=v;
     }
 }
 - (void)keyboard:(NSNotification *)n {
     if (!NSThread.isMainThread || self != focusOwner || !live) return;
+    self.generation++;
     unsigned kind=kFrame;
     if ([n.name isEqualToString:UIKeyboardWillShowNotification]) { kind=kWillShow; self.announced=YES; }
     else if ([n.name isEqualToString:UIKeyboardDidShowNotification]) { kind=kDidShow; self.shown=YES; }
@@ -145,8 +313,7 @@ static void focusStop(unsigned cause) {
     if (!focusOwner) return;
     focusRecord(kStop,cause);
     [NSNotificationCenter.defaultCenter removeObserver:focusOwner];
-    UITapGestureRecognizer *g=focusOwner.probe;
-    g.delegate=nil;
+    EncoreTapTiming *g=focusOwner.probe;
     [g.view removeGestureRecognizer:g];
     focusOwner=nil;
     focusPath=nil;
@@ -157,9 +324,10 @@ static void focusPoll(void) {
         focusStop(4);
         return;
     }
-    UITapGestureRecognizer *g=focusOwner.probe;
+    EncoreTapTiming *g=focusOwner.probe;
     UIWindow *w=focusWindow();
     if (g.view != w) {
+        focusOwner.generation++;
         [g.view removeGestureRecognizer:g];
         [w addGestureRecognizer:g];
         focusRecord(kWindow,0);
@@ -171,8 +339,8 @@ static void focusStart(void) {
     focusOwner=[EncoreComposerTiming new];
     focusPath=[NSTemporaryDirectory() stringByAppendingPathComponent:
         [NSString stringWithFormat:@"encore-chat-focus-%u.csv",run]];
-    UITapGestureRecognizer *g=[[UITapGestureRecognizer alloc] initWithTarget:nil action:NULL];
-    g.delegate=focusOwner;
+    EncoreTapTiming *g=[[EncoreTapTiming alloc] initWithTarget:nil action:NULL];
+    g.allowedTouchTypes=@[@(UITouchTypeDirect)];
     g.delaysTouchesBegan=NO;
     g.delaysTouchesEnded=NO;
     g.cancelsTouchesInView=NO;
