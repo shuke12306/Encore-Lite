@@ -9,8 +9,12 @@ import sys
 root = Path(sys.argv[1]).resolve()
 src = Path(__file__).resolve().parent
 assert (root / 'shims').is_dir()
-assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip() in {
-    '83d7190e1152741409eb5e281f63abceb79ee239', '0e5d4c72e355518f6ed4ed6cc52ce3edb7206c33'}
+revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+if revision == '0eba9f62c9b2c1d74a50001b4d1ec549ecf8c39c':
+    assert sys.argv[2:] == ['--071']
+else:
+    assert revision in {'83d7190e1152741409eb5e281f63abceb79ee239', '0e5d4c72e355518f6ed4ed6cc52ce3edb7206c33'}
+    assert sys.argv[2:] != ['--071']
 def change(name, edits, prefix=''):
     path = root / 'shims' / name
     text = path.read_text()
@@ -35,10 +39,27 @@ if sys.argv[2:] == ['--focus']:
                 cpComposer(Unmanaged.passUnretained(uiView).toOpaque())
             }""")
     ], '@_silgen_name("encoreCPComposer") private func cpComposer(_ view: UnsafeMutableRawPointer)\n')
+elif sys.argv[2:] == ['--071']:
+    shutil.copyfile(src / 'Trial071.inc', root / 'shims/mobile/Trial071.inc')
+    change('mobile/ComposerAssist.m', [], '#define ENCORE_MEASURE_COMPOSER 1\n')
+    change('mobile/ChatMeter.m', [
+        ('encore-chat-v3-%u.csv', 'encore-071-b-%u.csv'),
+        ('static Geometry old;', 'static Geometry old;\n#include "Trial071.inc"'),
+        ('if (w.isKeyWindow) scan(w, 0, &budget, &area, &best);',
+         '''if (w.isKeyWindow) {
+                    unsigned left=48;
+                    measureNav(w.rootViewController,w,0,&left);
+                    scan(w, 0, &budget, &area, &best);
+                }''')
+    ])
+    change('mobile/Stats.h', [
+        ('M(targetUs)', 'M(targetUs) M(idEvents) M(idWrites) M(navSamples) M(navPushed) '
+                        'M(navBackItem) M(navSearch) M(navMismatch) M(navTransition)')
+    ])
 elif sys.argv[2:]:
     raise SystemExit('expected --focus or no extra argument')
-slots = re.findall(r'M\((\w+)\)', (src / 'Stats.h').read_text())
-assert len(set(slots)) == len(slots) == 20
+slots = re.findall(r'M\((\w+)\)', (root / 'shims/mobile/Stats.h').read_text())
+assert len(set(slots)) == len(slots) == (28 if sys.argv[2:] == ['--071'] else 20)
 prefix = '''
 @_silgen_name("encoreCPCount") private func cpMark(_ i: UInt32)
 @_silgen_name("encoreCPBegin") private func cpStart() -> UInt64

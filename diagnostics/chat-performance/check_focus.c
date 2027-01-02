@@ -22,6 +22,10 @@ int main(void) {
         assert(focusCanRetry(f&1,f&2,f&4,focusWaitMs*1000)==(f==1));
     assert(!focusCanRetry(true,false,false,focusWaitMs*1000-1));
     assert(!focusCanRetry(true,false,false,850001));
+    for (unsigned mask=0; mask<64; ++mask)
+        assert(focusBackingEditor(mask&1,mask&2,mask&4,mask&8,mask&16,mask&32)==(mask==13));
+    assert(focusCanRetry(true,false,false,850000));
+    assert(!focusShortTap(70000,81) && focusShortTap(320000,64));
     unsigned route = routeDirect|routeLower|routeMarked|routeAttached|routeInteractive|routeEditable;
     FocusClock c = {0};
     assert(!focusAppend(&c,0,kContact,0,0));

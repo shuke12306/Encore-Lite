@@ -29,6 +29,35 @@ workflows:
       - build/mobile/SHA256SUMS
       - build/mobile/SwiftUI-checks.txt
 
+  ios16-chat-071:
+    name: Check Antigravity navigation and scroll delivery with ChatGPT focus on iOS 16
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: "27.3"
+      vars:
+        ENCORE_CHAT_071: "1"
+    scripts:
+      - name: Prepare pinned upstream and check policies
+        script: |
+          set -eo pipefail
+          test "$CM_BRANCH" = "integration/ios16-181-161"
+          bash diagnostics/ag-performance/pair.sh prepare
+          for test in check check_focus; do
+            xcrun clang -std=c11 -Wall -Wextra -Werror diagnostics/chat-performance/$test.c -o build/$test
+            build/$test
+          done
+      - name: Prepare iOS 16 declarations
+        script: bash diagnostics/ag-performance/pair.sh baseline
+      - name: Verify scroll policy and build without diagnostics
+        script: bash diagnostics/chat-performance/build071.sh Daily
+      - name: Build with measured settled scroll updates
+        script: bash diagnostics/chat-performance/build071.sh B
+      - name: Build with measured upstream scroll updates
+        script: bash diagnostics/chat-performance/build071.sh A
+    artifacts:
+      - build/pair-out/*
+
   ios16-chat-focus:
     name: ChatGPT composer timing on 0.6.12
     instance_type: mac_mini_m2

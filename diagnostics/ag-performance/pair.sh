@@ -6,15 +6,19 @@ out="$root/build/pair-out"
 fixture="$root/diagnostics/ag-performance"
 rev=83d7190e1152741409eb5e281f63abceb79ee239
 if [[ "${ENCORE_CHAT_0612:-0}" == 1 ]]; then rev=0e5d4c72e355518f6ed4ed6cc52ce3edb7206c33; fi
+if [[ "${ENCORE_CHAT_071:-0}" == 1 ]]; then rev=0eba9f62c9b2c1d74a50001b4d1ec549ecf8c39c; fi
 file=shims/missing/swiftui/Scrolling.swift
 if [[ "$1" == prepare ]]; then
     mkdir -p "$out"
     git init -q build/pair-src
     git -C build/pair-src fetch -q --depth=1 --no-tags https://github.com/px86-dev/Encore-Lite.git "$rev"
     git -C build/pair-src checkout -q --detach FETCH_HEAD
-    # Both builds use upstream's clients. The strong Section fixture and
-    # Google storage test only exist on the integration branch.
-    sed -e '/bash scripts\/test_storage_grid.sh/d' -e 's/strong-encore-section/hosting-layout/' \
+    # The storage test is also present upstream as of 0.7.1.
+    filter='s/strong-encore-section/hosting-layout/'
+    if [[ ! -f build/pair-src/scripts/test_storage_grid.sh ]]; then
+        filter="$filter;"'/bash scripts\/test_storage_grid.sh/d'
+    fi
+    sed -e "$filter" \
         scripts/ci_ios16.sh > build/pair-src/scripts/ci_ios16.sh
 fi
 cd build/pair-src
@@ -38,6 +42,7 @@ Path('build/DeliveryTest.swift').write_text('import SwiftUI\nimport Foundation\n
 PY
     xcrun swiftc -parse-as-library build/DeliveryTest.swift -o build/check-delivery
     build/check-delivery
+    if [[ "${ENCORE_CHAT_071:-0}" == 1 ]]; then exit 0; fi
 elif [[ "$1" == Diagnostic && "${ENCORE_CHAT_0612:-0}" == 1 ]]; then
     test -f shims/mobile/ChatMeter.m
 else

@@ -42,6 +42,12 @@ static inline bool focusCanRetry(bool same, bool canceled, bool busy, uint64_t e
     return same && !canceled && !busy &&
         elapsedUs >= (uint64_t)focusWaitMs*1000 && elapsedUs <= 850000;
 }
+// Match only the backing editor observed behind a SwiftUI placeholder.
+// Direct/visible editors, hidden views and unrelated input views keep UIKit's behavior.
+static inline bool focusBackingEditor(bool messageInput, bool hidden, bool fadedAncestor,
+                                      bool passiveAncestor, bool direct, bool hasText) {
+    return messageInput && !hidden && fadedAncestor && passiveAncestor && !direct && !hasText;
+}
 typedef struct {
     uint32_t at, kind, flags, value;
 } FocusRow;
